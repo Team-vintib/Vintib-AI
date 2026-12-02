@@ -1,21 +1,22 @@
-"""상품 텍스트 임베딩 오프라인 캐시 빌드 (개인화 추천 T1/T2용, 오프라인 전용).
+"""상품 텍스트 임베딩 오프라인 캐시 빌드 (오프라인 전용).
 
-전체 상품 카탈로그의 텍스트(title/brand)를 kanana-nano 임베딩으로 인코딩해 서빙이 읽을
-캐시(item_vectors.npy + item_meta.json)를 만든다. 유저 개인화는 들어가지 않는다 — 유저별
-취향 벡터는 요청 시점에 서빙(personalize/service.py)이 이 아이템 벡터로부터 집계한다.
+전체 상품 카탈로그의 텍스트(title/brand)를 kanana-nano 임베딩으로 인코딩해 캐시
+(item_vectors.npy + item_meta.json)를 만든다.
+
+**개인화 추천은 더 이상 이 캐시를 쓰지 않는다.** CH035에서 개인화가 의류 CLIP 임베딩
+(`personalize/embedding_store.py`)으로 옮겨 갔다. 이 모듈은 브랜드 유사도 그래프가
+`embed_texts()`를 재사용할 계획(`AI/docs/recommendation-advancement-strategy.md` §5.5)이라 남겨 둔다.
 
 무거운 의존성(torch/transformers)은 함수 내부에서 지연 import 한다 — 서비스 런타임/CI가 이
 모듈을 import 해도 로드되지 않도록. 의존성은 requirements-pipeline.txt(CI 미설치) 참고.
 
-실데이터 전환 시: 이 스크립트로 생성한 item_vectors.npy/item_meta.json 을 personalize/catalog.py
-의 로더가 읽도록 교체하면, 목업 벡터 생성 경로가 실 임베딩으로 바뀐다.
-
-사용 예:
+사용 예(`--catalog`는 상품 레코드 JSON 배열):
     python -m app.recommend.pipeline.embed_catalog \
-        --catalog app/recommend/personalize/data/mock_catalog.json \
+        --catalog <catalog.json> \
         --out app/recommend/personalize/artifacts
 
-설계: .claude/plans/ai/002-personalized-recommendation-mvp.md
+설계: .claude/plans/ai/002-personalized-recommendation-mvp.md,
+`docs/plans/AI/CH035-personalized-rec-clip.md`(개인화에서 분리)
 """
 
 from __future__ import annotations
