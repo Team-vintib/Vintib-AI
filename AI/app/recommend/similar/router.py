@@ -2,8 +2,8 @@
 
 경로를 `docs/requests/BE/023-product-similar-list.md`(FE→BE, `/api/products/{id}/similar`)와
 최대한 맞춰 둔다 — 지금은 AI 내부 검증/사용 목적이고 BE와 조율은 별도 논의지만, 나중에
-통합 논의가 쉬워지도록. 기존 `personalize_router`(`/products`, path param 없음)와 경로
-충돌 없음.
+통합 논의가 쉬워지도록. `personalize_router`(`POST /products/personalized`,
+`PUT /products/candidates`)와는 메서드·세그먼트 수가 달라 경로 충돌이 없다.
 """
 
 from fastapi import APIRouter, Depends, Query

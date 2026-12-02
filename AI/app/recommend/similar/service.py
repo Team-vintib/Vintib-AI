@@ -19,8 +19,13 @@ class SimilarProductService:
         self, product_id: int, k: int, category: str | None = None
     ) -> SimilarProductsResponse:
         """대상 상품의 임베딩이 없으면(품질검수 미완료·옷 미검출) `items=[]` — 에러가 아니다,
-        `personalize`의 "필터 0건은 200" 관례와 동일하게 정상 응답으로 처리한다."""
-        matches = embedding_store.find_similar(product_id, k, category=category)
+        `personalize`의 "필터 0건은 200" 관례와 동일하게 정상 응답으로 처리한다.
+
+        추천 후보 필터를 켠다 — BE가 후보를 동기화했다면 팔린 상품·DRAFT가 결과를 채우지
+        않는다(CH035). 동기화 전에는 필터가 없는 것과 같다."""
+        matches = embedding_store.find_similar(
+            product_id, k, category=category, candidates_only=True
+        )
         return SimilarProductsResponse(
             product_id=product_id,
             items=[SimilarProduct(product_id=m.product_id, score=m.score) for m in matches],
@@ -28,6 +33,5 @@ class SimilarProductService:
 
 
 def get_similar_product_service() -> SimilarProductService:
-    """FastAPI 의존성 주입용 프로바이더. 상태가 없어 매 요청 새 인스턴스라도 무해하지만,
-    `personalize`의 `get_personalize_service()`와 시그니처를 맞춰 둔다."""
+    """FastAPI 의존성 주입용 프로바이더. 상태가 없어 매 요청 새 인스턴스라도 무해하다."""
     return SimilarProductService()
