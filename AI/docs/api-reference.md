@@ -35,6 +35,9 @@ BE는 `job_id`를 받으면 그걸로 `GET /ai/jobs/{job_id}`를 반복 호출(�
 | 품질검수 접수 | POST | `/quality/inspections` | 없음 | BE |
 | **가격책정 접수** | POST | `/pricing/estimates` | 없음 | BE — 워커 없이 컨테이너가 처리. 상세는 [`.claude/requests/be/002-pricing-async.md`](../../.claude/requests/be/002-pricing-async.md) |
 | job 상태 조회 | GET | `/ai/jobs/{job_id}` | 없음 | BE — 위 세 접수 경로가 모두 이걸로 결과를 돌려준다 |
+| 유사 상품 | GET | `/recommend/products/{product_id}/similar` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
+| 추천 후보 동기화 | PUT | `/recommend/products/candidates` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
+| 개인화 추천 | POST | `/recommend/products/personalized` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
 | 워커 poll | GET | `/ai/workers/poll?feature={feature}` | `X-API-Key` | 워커(로컬 노트북) |
 | 워커 결과 제출 | POST | `/ai/workers/result` | `X-API-Key` | 워커 |
 | 워커 이미지 업로드 | POST | `/ai/workers/upload-image?prefix={prefix}` | `X-API-Key` | 워커 |
@@ -114,10 +117,72 @@ body는 feature별로 자유 형식 dict다(게이트웨이 레벨에서는 검�
 `failed`가 3회 재시도(`MAX_RETRY=3`)를 넘기면 dead-letter 큐로 이동하고 최종
 `status: "failed"`로 고정된다.
 
+## 상품 추천 (내부망 전용, 동기 응답)
+
+`/recommend/*`는 Caddy 라우트가 없어 외부에 노출되지 않는다. job 큐를 거치지 않고 바로
+응답하며, BE 봉투 없이 그대로 내려간다. 셋 다 품질검수 때 쌓이는 의류 CLIP 임베딩
+(`product_garment_embedding`, pgvector)을 쓴다. 홈·상품 상세 조회 경로에서는 부르지 않는다.
+BE 야간 배치가 불러 결과를 BE 캐시에 넣는다(`docs/requests/BE/047`, CH034·CH035).
+
+배치 순서: **후보 동기화 → 유사 상품 → 개인화.** 후보 동기화가 먼저여야 나머지 둘이 팔린 상품을
+거른다.
+
+### `PUT /recommend/products/candidates` — 추천 후보 동기화
+
+```jsonc
+// 요청: 지금 노출 가능한 상품 id 전체(1~200,000건). 빈 배열은 422
+{"product_ids": [1, 2, 3]}
+// 응답
+{"candidates": 3, "without_embedding": 1}
+```
+
+- 보낸 id만 후보로 남기고 나머지는 후보에서 뺀다(전체 교체). 중복 id는 하나로 센다.
+- 한 번도 동기화하지 않았으면 전체가 후보다.
+- `without_embedding`은 후보 중 임베딩이 없는 상품 수다. 백필(`scripts/backfill_garment_embeddings.py`)
+  필요량을 보는 지표다.
+- 유사 상품 조회도 이 후보 안에서만 고른다. 가격 책정의 내부 시세 비교는 영향받지 않는다.
+
+### `POST /recommend/products/personalized` — 회원 1명의 추천 후보
+
+```jsonc
+// 요청
+{
+  "signals": [  // 0~100건
+    {"product_id": 101, "type": "BID", "occurred_at": "2026-12-01T12:00:00+09:00"}
+  ],
+  "exclude_product_ids": [55, 56],  // 0~500건
+  "k": 60  // 1~200, 기본 60
+}
+// 응답
+{
+  "strategy": "interaction",
+  "items": [
+    {"product_id": 7, "score": 0.83, "anchor_product_id": 101, "anchor_type": "BID"}
+  ],
+  "signal_coverage": {"received": 12, "embedded": 9}
+}
+```
+
+- `type`: `PURCHASE`(구매·낙찰) / `BID`(입찰했으나 낙찰받지 못함) / `TRYON` / `WISH`.
+  `occurred_at`에 시간대가 없으면 UTC로 본다.
+- 회원 식별자는 받지 않는다. 신호로 보낸 상품은 결과에서 자동으로 빠진다.
+- `items` 순서가 추천 순위다. 관심사가 여러 개면 번갈아 섞인다. `score`(코사인 유사도)는 참고용이다.
+- `anchor_*`는 추천 근거("입찰했던 ○○와 비슷한 상품")용이다.
+- 쓸 수 있는 신호가 없으면(신호 0건, 또는 신호 상품에 임베딩이 하나도 없음) `strategy: "none"`,
+  `items: []`로 200이다. 에러가 아니고, BE가 폴백으로 채운다.
+- `signal_coverage.received`는 신호에 담긴 서로 다른 상품 수, `embedded`는 그중 임베딩이 있는 수다.
+- 코사인 0.55 미만은 버리므로 `k`개를 다 못 채울 수 있다.
+- 벡터 DB 장애만 503이다. 랭킹 규칙은 `app/recommend/personalize/profile.py` 참고.
+
+### `GET /recommend/products/{product_id}/similar?k=10&category=` — 유사 상품
+
+응답 `{"product_id": 42, "items": [{"product_id": 7, "score": 0.91}]}`. 대상 상품에 임베딩이
+없으면 `items: []`(200). `k` 1~100.
+
 ## 참고 — 자체 API 문서(Swagger)는 지금 외부에 안 열려 있음
 
 FastAPI가 자동 생성하는 `/docs`(Swagger UI)·`/openapi.json`은 항상 앱 최상위 경로에
 생기는데, Caddy는 `/ai/*`·`/results/*`만 AI 컨테이너로 보내고 나머지는 backend로 보낸다.
 그래서 외부에서 `/ai/docs`로 접속하면 실제로는 `/ai/{feature}` 라우트가 `feature="docs"`로
-매칭되어 `405 Method Not Allowed`가 뜬다 — Swagger가 아니다. 지금 규모(엔드포인트 7개)에서는
+매칭되어 `405 Method Not Allowed`가 뜬다 — Swagger가 아니다. 지금 규모에서는
 이 문서가 그 역할을 대신하고, 필요성이 커지면 그때 Caddy 라우팅 추가를 검토한다.
