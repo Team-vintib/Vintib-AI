@@ -1,5 +1,6 @@
 """`app/recommend/personalize/profile.py` 순수 로직 테스트 — 합성 벡터만 쓴다(DB 없음)."""
 
+import math
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -39,6 +40,28 @@ def test_type_weight_order_at_same_time():
     )
     assert [ws.product_id for ws in weighted] == [4, 3, 2, 1]
     assert [ws.weight for ws in weighted] == pytest.approx([1.0, 0.8, 0.6, 0.5])
+
+
+def test_custom_type_weights_change_order():
+    signals = [_signal(1, "WISH"), _signal(2, "BID")]
+    default = weigh_signals(signals, now=NOW)
+    assert [ws.product_id for ws in default] == [2, 1]
+
+    custom = weigh_signals(signals, now=NOW, type_weights={"BID": 0.1, "WISH": 0.9})
+    assert [ws.product_id for ws in custom] == [1, 2]
+    assert [ws.weight for ws in custom] == pytest.approx([0.9, 0.1])
+    # 사용자 가중치에 없는 유형은 버린다.
+    only_bid = weigh_signals(signals, now=NOW, type_weights={"BID": 1.0})
+    assert [ws.product_id for ws in only_bid] == [2]
+
+
+def test_infinite_half_life_disables_decay():
+    weighted = weigh_signals(
+        [_signal(1, "BID", days_ago=0), _signal(2, "BID", days_ago=400)],
+        now=NOW,
+        half_life_days=math.inf,
+    )
+    assert [ws.weight for ws in weighted] == [1.0, 1.0]
 
 
 def test_half_life_decay():

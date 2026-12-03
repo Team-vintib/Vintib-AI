@@ -98,8 +98,12 @@ def weigh_signals(
     signals: Iterable[Signal],
     now: datetime,
     half_life_days: float = HALF_LIFE_DAYS,
+    type_weights: Mapping[str, float] = TYPE_WEIGHTS,
 ) -> list[WeightedSignal]:
     """신호마다 가중치를 매기고 상품당 가장 큰 값 하나만 남긴다.
+
+    `half_life_days=math.inf`이면 감쇠가 없다(`0.5 ** 0`). `type_weights`는 오프라인 평가가
+    유형 가중치를 바꿔 보려고 여는 인자이며, 서비스는 기본값(`TYPE_WEIGHTS`)을 쓴다.
 
     반환 순서는 가중치 내림차순, 동점은 `product_id` 오름차순. 미래 시각 신호는 경과 0일로 본다.
     알 수 없는 유형은 버린다(스키마가 막으므로 방어용이다).
@@ -107,7 +111,7 @@ def weigh_signals(
     now = _as_utc(now)
     best: dict[int, WeightedSignal] = {}
     for signal in signals:
-        type_weight = TYPE_WEIGHTS.get(signal.type)
+        type_weight = type_weights.get(signal.type)
         if type_weight is None:
             continue
         elapsed_days = max(0.0, (now - _as_utc(signal.occurred_at)).total_seconds())
