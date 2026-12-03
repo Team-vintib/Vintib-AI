@@ -42,7 +42,7 @@ from app.chat.schemas import (
 )
 from app.chat.spam import SpamDetector, build_state_store
 from app.chat.timeout import UserTimeoutTracker
-from app.gateway.router import enqueue_job
+from app.gateway.router import enqueue
 
 # 라우터가 import하기 쉽도록 재노출(404 매핑용).
 __all__ = [
@@ -70,6 +70,9 @@ class ChatModerationService:
         min_cluster_size: int = registry.MIN_CLUSTER_SIZE,
         candidate_limit: int = registry.CHAT_RAG_CANDIDATE_LIMIT,
         answer_cooldown_seconds: float = registry.ANSWER_COOLDOWN_SECONDS,
+        job_ttl_seconds: float = registry.CHAT_RAG_JOB_TTL_SECONDS,
+        pending_timeout_seconds: float = registry.CHAT_RAG_PENDING_TIMEOUT_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._spam = spam_detector
         self._classifier = classifier
@@ -81,9 +84,14 @@ class ChatModerationService:
         self._min_cluster_size = min_cluster_size
         self._candidate_limit = candidate_limit
         self._answer_cooldown_seconds = answer_cooldown_seconds
-        # 이미 워커에 보내 결과를 기다리는 중인 티켓. 프로세스 인메모리라 다중 게이트웨이
-        # 환경에서는 안 맞는다 — InMemoryAnswerStore와 같은 한계(S15P11A108-188).
-        self._pending: set[str] = set()
+        self._job_ttl_seconds = job_ttl_seconds
+        self._pending_timeout_seconds = pending_timeout_seconds
+        self._clock = clock
+        # 이미 워커에 보내 결과를 기다리는 중인 티켓 → (방송 id, 접수 시각). 프로세스 인메모리라
+        # 다중 게이트웨이 환경에서는 안 맞는다 — InMemoryAnswerStore와 같은 한계(S15P11A108-188).
+        # 접수 시각을 두는 이유: 워커가 꺼져 있으면 만료·실패 통지가 오지 않아, 시간으로 풀지
+        # 않으면 그 질문 묶음이 영영 다시 접수되지 않는다(CH037 1-B).
+        self._pending: dict[str, tuple[int, float]] = {}
 
     # -- 동기 판정 --------------------------------------------------------
     def moderate(
@@ -221,19 +229,23 @@ class ChatModerationService:
             if age < self._answer_cooldown_seconds:
                 return
 
-        if cluster.ticket in self._pending:
+        pending = self._pending.get(cluster.ticket)
+        if pending is not None:
             # 워커 처리가 poll 주기(수 초)만큼 걸리는 동안 같은 클러스터에 메시지가 더 들어와도
             # moderate()는 매번 cluster.size >= min_cluster_size를 다시 통과시킨다 — 이 가드가
-            # 없으면 같은 질문에 대해 워커로 중복 job이 계속 쌓인다.
-            return
+            # 없으면 같은 질문에 대해 워커로 중복 job이 계속 쌓인다. 단, 대기가 너무 길면
+            # 결과가 오지 않는 것으로 보고 다시 접수한다.
+            if self._clock() - pending[1] < self._pending_timeout_seconds:
+                return
+            del self._pending[cluster.ticket]
 
         docs = rag_store.fetch_documents(cluster.live_id, limit=self._candidate_limit)
         if not docs:
             # 아직 이 방송에 대한 근거 문서(STT 전사문)가 하나도 없다 — 침묵.
             return
 
-        self._pending.add(cluster.ticket)
-        enqueue_job(
+        self._pending[cluster.ticket] = (cluster.live_id, self._clock())
+        enqueue(
             "chat_rag",
             {
                 "ticket": cluster.ticket,
@@ -242,16 +254,21 @@ class ChatModerationService:
                 "cluster_size": cluster.size,
                 "docs": [{"id": d.id, "content": d.content} for d in docs],
             },
+            ttl_seconds=self._job_ttl_seconds,
         )
 
     def save_generated_answer(self, answer: FaqAnswer) -> None:
         """`chat_rag` job 결과가 근거 있음(`grounded`)일 때 게이트웨이가 호출한다."""
         self._answers.save(answer)
-        self._pending.discard(answer.ticket)
+        self.release_pending(answer.ticket)
 
     def mark_chat_rag_ungrounded(self, ticket: str) -> None:
         """`chat_rag` job 결과가 근거 부족(`grounded=false`)일 때 대기 상태만 해제한다."""
-        self._pending.discard(ticket)
+        self.release_pending(ticket)
+
+    def release_pending(self, ticket: str) -> None:
+        """대기를 푼다. 결과 수신 외에, job이 만료되거나 최종 실패했을 때 게이트웨이가 부른다."""
+        self._pending.pop(ticket, None)
 
     # -- 근거 문서 seed(-571, CH024) ----------------------------------------
     def seed_document(self, live_id: int, content: str) -> None:
@@ -264,8 +281,23 @@ class ChatModerationService:
         rag_store.save_document(live_id, source_type="seed", content=content)
 
     def clear_documents(self, live_id: int) -> int:
-        """방송 종료 시 근거 문서를 전부 지운다(CH026 후속) — BE `LiveCleanupHook`이 호출한다."""
+        """방송 종료 시 근거 문서를 전부 지운다(CH026 후속) — BE `LiveCleanupHook`이 호출한다.
+
+        같은 호출에서 그 방송의 인메모리 상태(클러스터·답변·대기 티켓·음소거)도 비운다
+        (CH037 1-C). 그대로 두면 프로세스가 살아 있는 동안 끝난 방송의 상태가 계속 쌓인다.
+        인메모리 정리는 실패할 일이 없으므로 DB 삭제보다 먼저 한다.
+        """
+        self.clear_live_state(live_id)
         return rag_store.delete_for_live(live_id)
+
+    def clear_live_state(self, live_id: int) -> None:
+        """방송 하나의 인메모리 상태를 비우고, 도배 이력의 빈 사용자 키를 걷어 낸다."""
+        self._clusterer.clear_live(live_id)
+        self._answers.clear_live(live_id)
+        self._timeouts.clear_live(live_id)
+        for ticket in [t for t, (lid, _) in self._pending.items() if lid == live_id]:
+            del self._pending[ticket]
+        self._spam.prune()
 
     # -- 답변 조회 --------------------------------------------------------
     def list_answers(self, live_id: int, since: datetime | None = None) -> AnswerListResponse:

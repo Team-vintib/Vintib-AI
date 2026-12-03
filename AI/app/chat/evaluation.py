@@ -18,6 +18,7 @@ from __future__ import annotations
 import statistics
 import time
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import combinations
 
@@ -162,6 +163,58 @@ def evaluate_moderation(
         else:
             result.true_negative += 1
     return result
+
+
+@dataclass(frozen=True)
+class ConcurrencyLatency:
+    """동시 요청 지연. 판정 API는 요청마다 스레드에서 분류기를 부르므로 그 상황을 흉내 낸다."""
+
+    workers: int
+    requests: int
+    wall_seconds: float
+    latencies_ms: list[float]
+
+    def stats(self) -> dict[str, float]:
+        return _percentiles(self.latencies_ms)
+
+    @property
+    def throughput(self) -> float:
+        """초당 처리 건수."""
+        return self.requests / self.wall_seconds if self.wall_seconds else 0.0
+
+
+def measure_concurrent_latency(
+    texts: list[str],
+    classifier: AbuseClassifier,
+    *,
+    workers: int,
+    rounds: int = 1,
+) -> ConcurrencyLatency:
+    """`workers`개 스레드로 `texts`를 `rounds`번 동시에 판정하며 건별 지연을 잰다.
+
+    모델 로딩이 지연에 섞이지 않도록 먼저 한 바퀴 순차로 판정해 둔다. 첫 문장이 게이트에 걸려
+    모델까지 안 갈 수 있으므로 한 건이 아니라 전체를 돈다.
+    """
+    if workers < 1:
+        raise ValueError("workers는 1 이상이어야 합니다")
+    for text in texts:
+        classifier.score(text)
+
+    def timed(text: str) -> float:
+        started = time.perf_counter()
+        classifier.score(text)
+        return (time.perf_counter() - started) * 1000
+
+    batch = texts * rounds
+    started = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        latencies = list(pool.map(timed, batch))
+    return ConcurrencyLatency(
+        workers=workers,
+        requests=len(batch),
+        wall_seconds=time.perf_counter() - started,
+        latencies_ms=latencies,
+    )
 
 
 # ---------------------------------------------------------------------------

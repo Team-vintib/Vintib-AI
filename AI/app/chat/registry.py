@@ -51,9 +51,12 @@ EMBEDDER_BACKENDS: dict[str, EmbedderConfig] = {
     #   grounding 0.35 — 지식베이스에 있는 질문 0.52~0.85 vs 없는 질문 최고 0.334
     # 알려진 한계: 어휘가 거의 안 겹치는 표현("재고 남았나요?" ↔ "재고 아직 남아 있나요?" = 0.330)은
     # 근거가 있는데도 무응답으로 떨어진다. bigram 어휘 매칭의 구조적 한계라 실임베더 전환 시 해소된다.
+    #   → cluster 0.35로 조정(CH037 1-D): `chat-advancement-strategy.md` §3.6의 Set C 스윕에서
+    #     recall 손실 없이 precision 87.5%→91.3%. 대신 어순을 뒤집은 "사이즈 M 있어요?"(0.308)는
+    #     이제 따로 묶인다(test_chat_faq.py의 KNOWN_SPLIT_PARAPHRASES). 둘 다 목업 세트 기준이다.
     "mock_bigram": {
         "model_id": None,
-        "cluster_similarity": 0.30,
+        "cluster_similarity": 0.35,
         "grounding_threshold": 0.35,
     },
     # 실모델 후보. 채택 시 반드시 해당 모델 기준으로 임계치를 다시 스윕해야 한다.
@@ -114,6 +117,14 @@ RETRIEVE_TOP_K = 3  # 평가 파이프라인(MockRetriever) 전용 — 이미 �
 # 발견). 방송 하나당 문서 수가 원래 많지 않다고 가정하고 설계했으니(워커 인메모리 랭킹의
 # 전제) 넉넉하게 잡는다 — 그래도 무제한은 아니게 상한은 둔다.
 CHAT_RAG_CANDIDATE_LIMIT = 200
+
+# --- chat_rag job 수명(CH037 1-B) --------------------------------------------
+# 워커가 이 시간 안에 가져가지 않은 job은 만료로 버린다. 방송 중 질문이라 늦은 답은 흐름과
+# 어긋난다 — 워커를 나중에 켰을 때 지난 방송 질문을 처리하던 문제도 막는다.
+CHAT_RAG_JOB_TTL_SECONDS = 60.0
+# 접수 후 이 시간이 지나도 결과가 없으면 대기를 풀고 같은 질문 묶음을 다시 접수할 수 있다.
+# 워커가 아예 꺼져 있으면 폴링이 없어 만료 처리도 일어나지 않으므로 서비스가 스스로 푼다.
+CHAT_RAG_PENDING_TIMEOUT_SECONDS = 120.0
 
 
 def embedder_config(key: str | None = None) -> EmbedderConfig:

@@ -43,6 +43,15 @@ class StateStore(ABC):
         """전체 이력 초기화(테스트/방송 종료용)."""
         raise NotImplementedError
 
+    @abstractmethod
+    def prune(self, *, now: float, window_seconds: float) -> int:
+        """윈도우 밖으로 밀려나 비어 버린 사용자 키를 지운다. 지운 키 수를 돌려준다.
+
+        이력은 사용자 단위라 방송별로 지울 수 없다. 대신 방송 종료 때마다 빈 키를 걷어 내
+        끝난 방송 시청자들의 키가 계속 쌓이지 않게 한다(CH037 1-C).
+        """
+        raise NotImplementedError
+
 
 class InMemoryStateStore(StateStore):
     """프로세스 인메모리 슬라이딩 윈도우. 단일 워커 전용(기본값)."""
@@ -62,6 +71,16 @@ class InMemoryStateStore(StateStore):
     def clear(self) -> None:
         self._history.clear()
 
+    def prune(self, *, now: float, window_seconds: float) -> int:
+        stale = [
+            key
+            for key, history in self._history.items()
+            if not history or now - history[-1][0] > window_seconds
+        ]
+        for key in stale:
+            del self._history[key]
+        return len(stale)
+
 
 class RedisStateStore(StateStore):
     """Redis 공유 상태 자리(빈 스텁).
@@ -78,6 +97,9 @@ class RedisStateStore(StateStore):
         raise NotImplementedError("RedisStateStore는 아직 구현되지 않았습니다 (S15P11A108-188)")
 
     def clear(self) -> None:
+        raise NotImplementedError("RedisStateStore는 아직 구현되지 않았습니다 (S15P11A108-188)")
+
+    def prune(self, *, now: float, window_seconds: float) -> int:
         raise NotImplementedError("RedisStateStore는 아직 구현되지 않았습니다 (S15P11A108-188)")
 
 
@@ -139,3 +161,8 @@ class SpamDetector:
         pressure = len(previous) / self._max_messages if self._max_messages else 0.0
         score = max(max(similarities, default=0.0), pressure)
         return SpamResult(is_spam=False, score=round(min(score, 0.99), 4), reason="")
+
+    def prune(self, *, now: float | None = None) -> int:
+        """윈도우가 지나 비어 버린 사용자 이력을 지운다(방송 종료 시, CH037 1-C)."""
+        moment = time.time() if now is None else now
+        return self._store.prune(now=moment, window_seconds=self._window_seconds)

@@ -143,6 +143,10 @@ class QuestionClusterer:
     def clear(self) -> None:
         self._clusters.clear()
 
+    def clear_live(self, live_id: int) -> None:
+        """방송 하나의 클러스터만 지운다(방송 종료 시, CH037 1-C)."""
+        self._clusters.pop(live_id, None)
+
 
 def _make_ticket(live_id: int, question: str) -> str:
     """방송 + 질문 내용으로 결정되는 안정적인 티켓 id."""

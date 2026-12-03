@@ -33,11 +33,17 @@ rule_based 설계 당시 잡아둔 목표(p95 300ms, `eval_report.md`) 안에는
 
 ## 구현 목록
 
-- [ ] `AI/requirements.txt`에 `torch`(CPU wheel)/`transformers` 추가
-- [ ] `AI/app/chat/registry.py`: `ACTIVE_CLASSIFIER = "kcelectra_base_hate"`
-- [ ] `AI/app/main.py`: FastAPI startup 이벤트에서 `get_chat_service()` 미리 호출(모델 eager 로딩)
+- [x] `AI/requirements.txt`에 `torch`(CPU wheel)/`transformers` 추가
+- [x] `AI/app/chat/registry.py`: `ACTIVE_CLASSIFIER = "kcelectra_base_hate"`
+- [x] `AI/app/main.py`: FastAPI startup 이벤트에서 `get_chat_service()` 미리 호출(모델 eager 로딩)
+  — `lifespan`으로 구현
 - [ ] 배포 후 실제 채팅 트래픽으로 지연시간 재확인(동시 요청 상황 포함)
-- [ ] `AI/app/chat/artifacts/eval_report.md`류 산출물이 있으면 최신 판정기 기준으로 갱신 검토
+  — 오프라인 측정 도구는 CH037 1-A에서 만들었다(`evaluate --concurrency`). 실트래픽 확인은 남았다
+- [x] `AI/app/chat/artifacts/eval_report.md`류 산출물이 있으면 최신 판정기 기준으로 갱신 검토
+  — 커밋된 산출물은 없다(생성물, gitignore). 평가 러너가 이제 운영 구성으로 돈다(CH037 1-A)
+
+> 구현 후 덧붙임(CH037): 모델 단독 오판 때문에 사전과 묶은 하이브리드와 길이·화이트리스트
+> 게이트가 추가됐다(`classifier.HybridClassifier`). 이 구성의 측정은 CH037 1-A가 맡는다.
 
 ## 확인 필요
 

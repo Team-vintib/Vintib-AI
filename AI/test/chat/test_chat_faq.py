@@ -29,9 +29,12 @@ SIZE_QUESTION = "이거 M 사이즈 있나요?"
 SIZE_PARAPHRASES = [
     "M 사이즈도 있나요?",
     "혹시 M 사이즈 있나요??",
-    "사이즈 M 있어요?",
     "엠 사이즈 재고 있나요",
 ]
+# 임계치를 0.30 → 0.35로 올리면서(CH037 1-D) 갈라지게 된 패러프레이즈. 어순을 뒤집고 어미를
+# 바꿔 bigram이 거의 겹치지 않는다(0.308). bigram 어휘 매칭의 구조적 한계라 실임베더로
+# 질문 묶기를 옮기는 CH037 2단계에서 해소한다. 그때 이 목록을 위로 옮긴다.
+KNOWN_SPLIT_PARAPHRASES = ["사이즈 M 있어요?"]
 OTHER_QUESTIONS = [
     "배송 얼마나 걸리나요?",
     "결제는 어떻게 해요?",
@@ -65,6 +68,13 @@ def test_paraphrases_stay_above_cluster_threshold():
     base = embed(SIZE_QUESTION)
     worst = min(cosine(base, embed(q)) for q in SIZE_PARAPHRASES)
     assert worst >= CLUSTER_THRESHOLD, f"패러프레이즈 최저 유사도 {worst:.4f}"
+
+
+def test_known_split_paraphrases_fall_below_cluster_threshold():
+    """알려진 한계를 고정한다 — 실임베더 전환 뒤 이 테스트가 깨지면 목록을 옮긴다."""
+    base = embed(SIZE_QUESTION)
+    for question in KNOWN_SPLIT_PARAPHRASES:
+        assert cosine(base, embed(question)) < CLUSTER_THRESHOLD, question
 
 
 def test_unrelated_questions_stay_below_cluster_threshold():

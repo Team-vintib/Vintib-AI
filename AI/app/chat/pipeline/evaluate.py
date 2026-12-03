@@ -1,9 +1,14 @@
 """라이브 댓글 관리 정확도 평가 러너 (S15P11A108-196).
 
 사용 예:
-    python -m app.chat.pipeline.evaluate                # 전체(A/B/C) + 리포트 기록
+    python -m app.chat.pipeline.evaluate                # 전체(A/B/C/D) + 리포트 기록
     python -m app.chat.pipeline.evaluate --sets A       # 호환셋만
+    python -m app.chat.pipeline.evaluate --sets ABD --concurrency 8   # 판정 + 동시 8건 지연
+    python -m app.chat.pipeline.evaluate --classifier rule_based      # 운영 구성 대신 규칙 기반
     python -m app.chat.pipeline.evaluate --no-report    # 콘솔만
+
+분류기는 기본으로 운영 구성(`registry.ACTIVE_CLASSIFIER`, 모델이면 사전과 묶은 하이브리드)을
+쓴다. 모델 백엔드는 처음 실행할 때 HuggingFace에서 모델을 내려받는다(과금 없음).
 
 콘솔 표와 `artifacts/eval_report.md`를 만든다. 리포트는 생성물이라 gitignore 대상이다.
 사람이 읽는 결론·정리는 계획서(`.claude/plans/ai/004-*.md`)의 "측정 결과" 절에 커밋한다.
@@ -24,6 +29,7 @@ from app.chat.eval_dataset import (
     build_set_a,
     build_set_b,
     build_set_c,
+    build_set_d,
     label_distribution,
 )
 from app.chat.evaluation import (
@@ -31,6 +37,7 @@ from app.chat.evaluation import (
     ModerationEval,
     evaluate_faq,
     evaluate_moderation,
+    measure_concurrent_latency,
 )
 from app.chat.faq import build_retriever
 
@@ -49,7 +56,9 @@ def _fmt_pct(value: float) -> str:
     return f"{value * 100:.1f}%"
 
 
-def _moderation_lines(result: ModerationEval, *, comparable: bool) -> list[str]:
+def _moderation_lines(
+    result: ModerationEval, *, comparable: bool, classifier_key: str
+) -> list[str]:
     """비매너 판정 결과를 표·사례 목록으로 렌더링한다."""
     stats = result.latency_stats()
     lines = [
@@ -82,7 +91,7 @@ def _moderation_lines(result: ModerationEval, *, comparable: bool) -> list[str]:
             "",
             "| 분류기 | accuracy | 악성 recall | 출처 |",
             "| --- | --- | --- | --- |",
-            f"| rule_based (현재 기본값) | {_fmt_pct(result.accuracy)} | "
+            f"| {classifier_key} (이번 실행) | {_fmt_pct(result.accuracy)} | "
             f"{_fmt_pct(result.abuse_recall)} | 이번 실측 |",
         ]
         lines += [
@@ -182,13 +191,19 @@ def _faq_lines(result: FaqEval, cluster_threshold: float, grounding_threshold: f
     return lines
 
 
-def run(sets: tuple[str, ...]) -> list[str]:
+def run(
+    sets: tuple[str, ...],
+    *,
+    classifier_key: str | None = None,
+    concurrency: int = 0,
+) -> list[str]:
     """선택한 세트를 평가하고 리포트 본문(마크다운 줄 목록)을 돌려준다."""
     embedder = registry.embedder_config()
+    key = classifier_key or registry.ACTIVE_CLASSIFIER
     lines = [
         "# 라이브 댓글 관리 정확도 평가 리포트",
         "",
-        f"평가 대상: `app/chat/` — 분류기 `{registry.ACTIVE_CLASSIFIER}`, "
+        f"평가 대상: `app/chat/` — 분류기 `{key}`, "
         f"임베더 `{registry.ACTIVE_EMBEDDER}`, retriever `{registry.ACTIVE_RETRIEVER}`",
         "",
         "> 이 리포트는 생성물이다. 결론·정리는 "
@@ -196,21 +211,31 @@ def run(sets: tuple[str, ...]) -> list[str]:
         "",
     ]
 
-    classifier = build_classifier()
+    classifier = build_classifier(key)
 
     if "A" in sets:
         cases = build_set_a()
         print(f"[evaluate] Set A 호환셋 {len(cases)}건 {label_distribution(cases)}")
         result = evaluate_moderation(cases, classifier, name="Set A 호환셋 (210건)")
-        lines += _moderation_lines(result, comparable=True)
+        lines += _moderation_lines(result, comparable=True, classifier_key=key)
         _print_summary(result)
 
     if "B" in sets:
         cases = build_set_b()
         print(f"[evaluate] Set B 확장셋 {len(cases)}건 {label_distribution(cases)}")
         result = evaluate_moderation(cases, classifier, name="Set B 확장셋 (수제)")
-        lines += _moderation_lines(result, comparable=False)
+        lines += _moderation_lines(result, comparable=False, classifier_key=key)
         _print_summary(result)
+
+    if "D" in sets:
+        cases = build_set_d()
+        print(f"[evaluate] Set D 실측 사례셋 {len(cases)}건 {label_distribution(cases)}")
+        result = evaluate_moderation(cases, classifier, name="Set D 실측 사례셋 (CH037)")
+        lines += _moderation_lines(result, comparable=False, classifier_key=key)
+        _print_summary(result)
+
+    if concurrency > 0:
+        lines += _concurrency_lines(classifier, concurrency)
 
     if "C" in sets:
         faq_cases = build_set_c()
@@ -230,6 +255,26 @@ def run(sets: tuple[str, ...]) -> list[str]:
     return lines
 
 
+def _concurrency_lines(classifier, workers: int) -> list[str]:
+    """Set A 문장을 `workers`개 스레드로 동시에 판정해 지연을 잰다(판정 API의 동시 요청 흉내)."""
+    texts = [case.comment for case in build_set_a()]
+    measured = measure_concurrent_latency(texts, classifier, workers=workers)
+    stats = measured.stats()
+    print(
+        f"[evaluate] 동시 {workers}건 — p50 {stats['p50']:.1f}ms · p95 {stats['p95']:.1f}ms · "
+        f"p99 {stats['p99']:.1f}ms · {measured.throughput:.1f}건/s"
+    )
+    return [
+        f"### 동시 요청 지연 — 스레드 {workers}개",
+        "",
+        f"- Set A {measured.requests}건, 총 {measured.wall_seconds:.2f}초 "
+        f"({measured.throughput:.1f}건/s)",
+        f"- p50 {stats['p50']:.1f}ms · p95 {stats['p95']:.1f}ms · p99 {stats['p99']:.1f}ms "
+        "(단건 설계 목표 p95 300ms, BE read-timeout 5초)",
+        "",
+    ]
+
+
 def _print_summary(result: ModerationEval) -> None:
     stats = result.latency_stats()
     print(
@@ -244,8 +289,19 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="라이브 댓글 관리 정확도 평가(오프라인).")
     parser.add_argument(
         "--sets",
-        default="ABC",
-        help="평가할 세트 조합. A=호환셋 B=확장셋 C=반복질문셋 (기본 ABC)",
+        default="ABCD",
+        help="평가할 세트 조합. A=호환셋 B=확장셋 C=반복질문셋 D=실측 사례셋 (기본 ABCD)",
+    )
+    parser.add_argument(
+        "--classifier",
+        default=None,
+        help=f"분류기 백엔드 키 (기본: 운영 구성 {registry.ACTIVE_CLASSIFIER!r})",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=0,
+        help="동시 요청 지연을 잴 스레드 수. 0이면 재지 않는다 (기본 0)",
     )
     parser.add_argument("--out", type=Path, default=_DEFAULT_OUT, help="리포트 출력 디렉터리")
     parser.add_argument("--no-report", action="store_true", help="파일로 쓰지 않고 콘솔만")
@@ -254,11 +310,11 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
-    sets = tuple(ch for ch in args.sets.upper() if ch in "ABC")
+    sets = tuple(ch for ch in args.sets.upper() if ch in "ABCD")
     if not sets:
-        raise SystemExit("--sets 에 A/B/C 중 하나 이상을 지정하세요")
+        raise SystemExit("--sets 에 A/B/C/D 중 하나 이상을 지정하세요")
 
-    lines = run(sets)
+    lines = run(sets, classifier_key=args.classifier, concurrency=args.concurrency)
 
     if args.no_report:
         return
