@@ -14,7 +14,7 @@ SAM3 세그멘터(`worker/models/sam3/`)가 이미지를 판정하기 전/후에
   제한**해 구조적으로 막는다.
 - **안전장치**: 의류를 못 찾으면 크롭·마스킹 없이 원본 그대로 탐지한다 — "하자 없음"과
   "의류 탐지 실패"를 뭉개지 않기 위해서다.
-- **코드**: `worker/models/sam3/segmenter.py`의 `_detect_garment()`/`_crop_and_mask_to_garment()`
+- **코드**: `worker/models/sam3/segmenter.py`의 `_detect_garment()`/공개 `crop_garment()`(하자 탐지 없이 의류 크롭만 필요할 때도 쓴다 — 분류 평가·임베딩)
 
 ## 2. 의류 겹침 필터 (사후 안전망)
 

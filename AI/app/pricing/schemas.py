@@ -25,6 +25,7 @@ __all__ = [
     "ConditionGrade",
     "ConfidenceLevel",
     "GarmentCategory",
+    "GradePrice",
     "PriceRange",
     "PricingEnqueued",
     "PricingModelInfo",
@@ -208,6 +209,26 @@ class PricingModelInfo(BaseModel):
     retail_source: RetailSourceKey
 
 
+class GradePrice(BaseModel):
+    """등급 하나의 가격표 항목. 같은 comps에 그 등급의 대표 점수로 산정기를 다시 돌린 결과.
+
+    `PricingResult.grade_prices`가 S/A/B/C 순으로 4건을 담는다. FE는 판매자가 확정한 등급의
+    항목으로 원본의 `price_range`·`rationale`·`condition`을 바꿔 넣어 스냅샷을 만든다.
+    """
+
+    grade: ConditionGrade
+    condition_score: float = Field(
+        ge=0.0,
+        le=100.0,
+        description="등급 대표 점수(`registry.GRADE_REPRESENTATIVE_SCORES`, 잠정값)",
+    )
+    coefficient: float = Field(description="그 점수에서 중앙값에 곱한 상태 계수")
+    price_range: PriceRange
+    rationale: list[str] = Field(
+        default_factory=list, description="이 등급 기준의 한국어 근거 문장"
+    )
+
+
 class PricingResult(BaseModel):
     """가격 산정 1건의 결과. `GET /ai/jobs/{job_id}` 응답의 `result` 필드에 담긴다."""
 
@@ -223,6 +244,13 @@ class PricingResult(BaseModel):
     confidence_level: ConfidenceLevel
     rationale: list[str] = Field(
         default_factory=list, description="판매자에게 보여줄 한국어 근거 문장"
+    )
+    grade_prices: list[GradePrice] = Field(
+        default_factory=list,
+        description=(
+            "등급(S/A/B/C)별 가격표. 시세는 한 번만 모으고 같은 comps로 등급마다 산정기를 다시 "
+            "돌린다. priced=false면 빈 목록. 요청 등급·점수의 price_range는 그대로 유지된다"
+        ),
     )
     comps_used: list[CompItem] = Field(default_factory=list)
     comps_stats: CompsStats | None = Field(default=None)

@@ -23,6 +23,7 @@ S15P11A108-27(인프라 세팅) / S15P11A108-210(CatVTON 모델 연결) 관련 �
 | `tryon_worker_example.py` | 시착 워커. VLM 캡션(`models/quality_vlm`) → 신체 치수 근사(`models/catvton/body_estimate.py`) + 핏 계산 → FLUX worn-reference 생성(`models/tryon_flux`)까지만 처리하고 그 결과를 그대로 최종본으로 쓴다(`S15P11A108-504`, CH027로 CatVTON 합성 단계 제거 — 아래 "시착 워커 동작 방식" 참고). |
 | `tryon_worker_catvton_legacy.py` | [레거시] CatVTON 합성까지 포함하던 이전 4단계 파이프라인. 비교/롤백 참고용으로 보존만 한다 — 기본 실행 대상이 아니다. 돌리려면 `worker/models/catvton/requirements_catvton.txt` 계열 별도 conda 환경이 필요하다. |
 | `quality_check_worker_example.py` | 품질검수(SAM3) 워커. 판정 로직은 `models/sam3/`에 있고 이 파일은 오케스트레이션만 한다. **`QUALITY_BACKEND=mock`이면 GPU 없이도 전 경로가 돈다.** |
+| `product_classifier_worker_example.py` | 상품 정보 분류(카테고리+색상) 워커. 판정 로직은 `models/product_classifier/`에 있다. **커밋 기본값은 `mock`(CI 때문에 유지)이라 켜지 않으면 `score=0.0`, `action="none"`만 나온다 — 실제 분류는 아래 "상품 분류 워커 실백엔드" 환경변수를 줘야 돈다.** |
 | `stt_worker_example.py` | 라이브 발언 STT 워커. Whisper로 전사하고 같은 프로세스에서 KURE-v1 임베딩까지 계산해 게이트웨이엔 텍스트+벡터를 그대로 넘긴다(게이트웨이엔 torch가 없어서). **`STT_BACKEND=mock`(기본값)이면 GPU 없이도 전 경로가 돈다.** 실제 방송 오디오는 OpenVidu 설치 전이라 아직 없다. |
 | `chat_rag_worker_example.py` | 반복질문 답변 생성 워커. 게이트웨이가 `live_id`로 가져온 문서 후보 + 질문을 받아 KURE-v1로 임베딩·랭킹하고, 그라운딩 임계치를 넘으면 LangChain + `LiquidAI/LFM2.5-230M`으로 답변까지 생성해 돌려준다(검색·판단·생성을 왕복 1회로 처리). **`CHAT_RAG_BACKEND=mock`(기본값)이면 GPU 없이도 전 경로가 돈다.** |
 | `garment_measurement_worker_example.py` | 의류 실측(cm) 측정 워커. 기준 물체(A4) 검출 → 원단 분할 → 랜드마크 검출 → cm 환산을 순서대로 처리하고, 앞 단계가 실패하면 뒷 단계(특히 GPU가 필요한 랜드마크 검출)를 아예 건너뛴다. 세 단계 모두 독립적으로 스왑 가능해 환경변수도 3개다. **전부 `mock`(기본값)이면 GPU/opencv 없이도 전 경로가 돈다.** |
@@ -91,6 +92,30 @@ export QUALITY_MODEL_CODE_PATH=/path/to/worker/models   # 기본값: worker/ 기
 `worker/models/sam3/requirements.txt` 설치(별도 conda 환경 권장, `validation/
 requirements-test.txt`와 같은 환경에 섞지 말 것 — transformers 버전이 충돌한다) ③ `HF_TOKEN`
 환경변수 또는 `huggingface-cli login`으로 승인된 계정 로그인이 먼저 필요하다.
+
+상품 분류 워커(`product_classifier_worker_example.py`)는 **환경변수를 주지 않으면 mock으로 돈다**
+(커밋 기본값은 CI 때문에 `mock`으로 고정 — 코드 기본값을 바꾸지 말 것). 실제 분류를 돌리려면
+카테고리·색상 백엔드를 **둘 다** 켜고 체크포인트를 지정한다:
+
+```bash
+export PRODUCT_CLASSIFIER_CATEGORY_BACKEND=clip_finetuned   # 기본 mock. 파인튜닝 CLIP + 선형 헤드
+export PRODUCT_CLASSIFIER_COLOR_BACKEND=clip_finetuned      # 기본 mock. 둘은 독립이라 하나만 켜도 된다
+# 체크포인트 경로 — 기본값은 아래(워커를 실행하는 작업 디렉터리 기준 상대경로)라 절대경로로 주는 걸 권장한다.
+# 저장소 루트 /checkpoints/ 는 gitignore 대상이다.
+export PRODUCT_CLASSIFIER_CATEGORY_CHECKPOINT=/abs/path/checkpoints/product_classifier/category/checkpoint.pt
+export PRODUCT_CLASSIFIER_COLOR_CHECKPOINT=/abs/path/checkpoints/product_classifier/color/checkpoint.pt
+export PRODUCT_CLASSIFIER_MODEL_CODE_PATH=/path/to/worker/models   # 생략 가능. 기본값: worker/ 기준 models
+```
+
+- `clip_finetuned`에는 `torch`·`transformers`가 필요하다(`worker/requirements.txt`에는 없다 — 무거운
+  의존성은 conda 환경에 개별 설치). 체크포인트 파일이 없거나 라이브러리가 없으면 분류 시점에
+  `ClassifierNotReady`/`ColorExtractorNotReady`로 실패한다(카테고리·색상은 독립 실패 격리, 둘 다
+  실패하면 job `failed`).
+- 체크포인트는 `AI/validation/CLASS/product-info-finetune/`에서 학습한 것이다. `variant="masked"`
+  체크포인트는 배경 제거 크롭으로 학습돼 있어 원본 사진 입력과 분포가 다를 수 있다(워커는 아직
+  SAM3 크롭을 연결하지 않았다 — 효과는 `AI/validation/CLASS/garment-crop-effect-check/`가 먼저 잰다).
+- 한 줄 실행: `cd worker && PRODUCT_CLASSIFIER_CATEGORY_BACKEND=clip_finetuned
+  PRODUCT_CLASSIFIER_COLOR_BACKEND=clip_finetuned python product_classifier_worker_example.py`
 
 STT 워커는 아래를 쓴다:
 
