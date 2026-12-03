@@ -25,12 +25,13 @@ from functools import lru_cache
 from app.gateway.router import store_job_result
 from app.pricing import registry, store
 from app.pricing.comps import CompsSource, CompsUnavailable, build_comps_source, build_query
-from app.pricing.pricer import Pricer, build_pricer
+from app.pricing.pricer import Pricer, PricingOutcome, build_pricer
 from app.pricing.retail import RetailSource, build_retail_source
 from app.pricing.schemas import (
     CompItem,
     CompsSourceKey,
     ConditionEcho,
+    GradePrice,
     PricingModelInfo,
     PricingRequest,
     PricingResult,
@@ -113,6 +114,7 @@ class PricingService:
             confidence=outcome.confidence,
             confidence_level=outcome.confidence_level,
             rationale=outcome.rationale,
+            grade_prices=self._grade_prices(fetched.items, request, outcome),
             comps_used=outcome.comps_used,
             comps_stats=outcome.comps_stats,
             condition=ConditionEcho(
@@ -132,6 +134,36 @@ class PricingService:
             product_match_key=fetched.product_match_key,
             latency_ms=round((time.perf_counter() - started) * 1000, 3),
         )
+
+    def _grade_prices(
+        self, comps: list[CompItem], request: PricingRequest, outcome: PricingOutcome
+    ) -> list[GradePrice]:
+        """수집한 comps를 재사용해 등급(S/A/B/C)마다 산정기를 다시 돌린다. 시세 조회는 늘지 않는다.
+
+        `priced=false`면 빈 목록이다 — comps가 같으니 등급을 바꿔도 결과는 같다.
+        """
+        if not outcome.priced:
+            return []
+        prices: list[GradePrice] = []
+        for grade, score in registry.GRADE_REPRESENTATIVE_SCORES.items():
+            graded = self._pricer.price(
+                comps,
+                condition_score=score,
+                condition_grade=grade,
+                retail_price=request.retail_price,
+            )
+            if not graded.priced or graded.price_range is None:
+                return []  # 같은 comps라 일어날 수 없지만, 일어나면 일부 등급만 내보내지 않는다
+            prices.append(
+                GradePrice(
+                    grade=grade,
+                    condition_score=score,
+                    coefficient=graded.coefficient,
+                    price_range=graded.price_range,
+                    rationale=graded.rationale,
+                )
+            )
+        return prices
 
     def _log_observation(self, query: str, items: list[CompItem]) -> None:
         """실제 검색 결과를 관측 로그(CH017)에 적재한다. mock·internal_clip·internal은

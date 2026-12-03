@@ -112,6 +112,65 @@ def test_estimate_returns_priced_result():
     assert result.model.pricer == "rule_baseline"
 
 
+def test_grade_prices_cover_all_grades_in_order():
+    result = _service(_StubSource(_comps(10_000, 20_000, 30_000))).estimate(_request())
+
+    assert [g.grade for g in result.grade_prices] == [
+        ConditionGrade.s,
+        ConditionGrade.a,
+        ConditionGrade.b,
+        ConditionGrade.c,
+    ]
+    assert {g.grade: g.condition_score for g in result.grade_prices} == (
+        registry.GRADE_REPRESENTATIVE_SCORES
+    )
+    assert all(g.rationale for g in result.grade_prices)
+
+
+def test_grade_prices_are_monotone_in_coefficient_order():
+    """계수가 높은 등급일수록 가격(min/mid/max)이 낮지 않다. S >= A >= B >= C."""
+    result = _service(_StubSource(_comps(100_000, 120_000, 150_000, 180_000))).estimate(_request())
+
+    entries = sorted(result.grade_prices, key=lambda g: g.coefficient, reverse=True)
+    assert [g.grade for g in entries] == [g.grade for g in result.grade_prices]
+    for higher, lower in zip(entries, entries[1:]):
+        assert higher.coefficient > lower.coefficient
+        assert higher.price_range.mid >= lower.price_range.mid
+        assert higher.price_range.min >= lower.price_range.min
+        assert higher.price_range.max >= lower.price_range.max
+
+
+def test_requested_price_range_matches_grade_entry_with_same_score():
+    """요청 점수가 등급 대표 점수와 같으면 price_range와 grade_prices 항목이 일치한다."""
+    result = _service(_StubSource(_comps(100_000, 120_000, 150_000))).estimate(
+        _request(condition_score=82.0, condition_grade=ConditionGrade.a)
+    )
+
+    entry = next(g for g in result.grade_prices if g.grade is ConditionGrade.a)
+    assert entry.condition_score == 82.0
+    assert entry.price_range == result.price_range
+    assert entry.coefficient == result.condition.coefficient
+    assert entry.rationale == result.rationale
+
+
+def test_grade_prices_reuse_comps_without_refetching():
+    source = _StubSource(_comps(10_000, 20_000, 30_000))
+    calls = []
+    original = source.fetch
+    source.fetch = lambda *a, **k: calls.append(1) or original(*a, **k)
+
+    _service(source).estimate(_request())
+
+    assert len(calls) == 1
+
+
+def test_grade_prices_empty_when_insufficient_comps():
+    result = _service(_StubSource(CompsFetch(items=[]))).estimate(_request())
+
+    assert result.priced is False
+    assert result.grade_prices == []
+
+
 def test_estimate_propagates_fetch_reason_when_unpriced():
     """comps가 왜 비었는지(검색 미호출)가 산정기의 일반 사유보다 구체적이다."""
     fetch = CompsFetch(items=[], notes=["검색 안 함"], reason=ReasonCode.no_search_performed)

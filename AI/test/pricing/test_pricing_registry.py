@@ -83,3 +83,14 @@ def test_attribute_extractor_config_rejects_unknown_key():
 def test_committed_defaults_are_regex():
     """CH031 — LLM 속성 추출은 GMS를 쓴다(하드 룰) — 커밋된 기본값은 항상 regex여야 한다."""
     assert registry.ACTIVE_ATTRIBUTE_EXTRACTOR == "regex"
+
+
+def test_grade_representative_scores_keep_fe_values():
+    """FE `AI_PRICE_GRADE_SCORES`와 같은 값 — 화면 숫자가 바뀌지 않게 고정한다(잠정값)."""
+    scores = registry.GRADE_REPRESENTATIVE_SCORES
+    assert [(g.value, v) for g, v in scores.items()] == [
+        ("S", 95.0),
+        ("A", 82.0),
+        ("B", 68.0),
+        ("C", 50.0),
+    ]

@@ -117,6 +117,35 @@ body는 feature별로 자유 형식 dict다(게이트웨이 레벨에서는 검�
 `failed`가 3회 재시도(`MAX_RETRY=3`)를 넘기면 dead-letter 큐로 이동하고 최종
 `status: "failed"`로 고정된다.
 
+## 가격책정 결과: `result.grade_prices`
+
+`GET /ai/jobs/{job_id}`의 `result`는 `PricingResult`다(`app/pricing/schemas.py`). 기존 필드와 요청
+형태는 그대로이고, 등급별 가격표 `grade_prices`가 추가됐다. 시세(comps)는 한 번만 모으고 같은
+비교 매물에 S/A/B/C 등급마다 산정기를 다시 돌린 결과다. `priced=false`면 빈 배열이다.
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| `grade` | `"S"\|"A"\|"B"\|"C"` | 등급. 배열은 S, A, B, C 순 |
+| `condition_score` | number | 등급 대표 점수. S 95 / A 82 / B 68 / C 50 (`registry.GRADE_REPRESENTATIVE_SCORES`, **잠정값**) |
+| `coefficient` | number | 그 점수에서 중앙값에 곱한 상태 계수 |
+| `price_range` | `{min, mid, max}` | 그 등급의 제안 가격대(원) |
+| `rationale` | string[] | 그 등급 기준의 한국어 근거 문장 |
+
+요청한 `condition_score`가 등급 대표 점수와 같으면(예: A·82) 최상위 `price_range`·`rationale`은
+`grade_prices`의 같은 등급 항목과 일치한다.
+
+```json
+"grade_prices": [
+  {
+    "grade": "S",
+    "condition_score": 95.0,
+    "coefficient": 1.2,
+    "price_range": {"min": 24000, "mid": 28000, "max": 32000},
+    "rationale": ["비교 매물 5건의 중앙값은 23,000원입니다.", "컨디션 S(95점)을 반영해 계수 1.20를 적용했습니다."]
+  }
+]
+```
+
 ## 상품 추천 (내부망 전용, 동기 응답)
 
 `/recommend/*`는 Caddy 라우트가 없어 외부에 노출되지 않는다. job 큐를 거치지 않고 바로

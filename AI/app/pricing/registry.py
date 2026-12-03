@@ -208,6 +208,17 @@ GRADE_COEFFICIENTS: dict[ConditionGrade, float] = {
     ConditionGrade.c: 0.75,
 }
 
+# 등급별 가격표(`PricingResult.grade_prices`)를 산정할 때 쓰는 등급별 대표 점수 — 단일 출처.
+# ⚠️ 잠정값이다. AI가 확인한 실제 예시는 "82점 → A등급" 하나뿐이고 나머지는 임의로 정했다
+# (FE `AI_PRICE_GRADE_SCORES`에서 옮겨 옴 — 화면 숫자가 바뀌지 않도록 같은 값). 품질검수
+# 점수→등급 경계가 확정되면 그 경계 안의 값으로 다시 잡는다. 순서는 S/A/B/C 고정.
+GRADE_REPRESENTATIVE_SCORES: dict[ConditionGrade, float] = {
+    ConditionGrade.s: 95.0,
+    ConditionGrade.a: 82.0,
+    ConditionGrade.b: 68.0,
+    ConditionGrade.c: 50.0,
+}
+
 # --- 범위·신뢰도 -----------------------------------------------------------
 # range 폭은 신뢰도가 낮을수록 넓어진다. 상한을 두는 이유: 폭을 무한정 넓히면 "실제가가
 # 범위 안에 들어갔는가(hit rate)"는 100%가 되지만 아무 쓸모가 없다(CH002 §V4).
