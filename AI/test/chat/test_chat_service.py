@@ -317,7 +317,7 @@ def test_does_not_enqueue_duplicate_job_while_pending(monkeypatch, fake_redis):
     first()
     assert len(fake_redis.pushed) == 1
 
-    _, second = service.moderate(_request(content="사이즈 M 있어요?"))
+    _, second = service.moderate(_request(content="혹시 M 사이즈 있나요??"))
     second()  # 아직 워커 응답 전(pending) — 또 enqueue하면 안 된다
     assert len(fake_redis.pushed) == 1
 

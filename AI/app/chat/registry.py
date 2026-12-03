@@ -51,9 +51,12 @@ EMBEDDER_BACKENDS: dict[str, EmbedderConfig] = {
     #   grounding 0.35 — 지식베이스에 있는 질문 0.52~0.85 vs 없는 질문 최고 0.334
     # 알려진 한계: 어휘가 거의 안 겹치는 표현("재고 남았나요?" ↔ "재고 아직 남아 있나요?" = 0.330)은
     # 근거가 있는데도 무응답으로 떨어진다. bigram 어휘 매칭의 구조적 한계라 실임베더 전환 시 해소된다.
+    #   → cluster 0.35로 조정(CH037 1-D): `chat-advancement-strategy.md` §3.6의 Set C 스윕에서
+    #     recall 손실 없이 precision 87.5%→91.3%. 대신 어순을 뒤집은 "사이즈 M 있어요?"(0.308)는
+    #     이제 따로 묶인다(test_chat_faq.py의 KNOWN_SPLIT_PARAPHRASES). 둘 다 목업 세트 기준이다.
     "mock_bigram": {
         "model_id": None,
-        "cluster_similarity": 0.30,
+        "cluster_similarity": 0.35,
         "grounding_threshold": 0.35,
     },
     # 실모델 후보. 채택 시 반드시 해당 모델 기준으로 임계치를 다시 스윕해야 한다.
