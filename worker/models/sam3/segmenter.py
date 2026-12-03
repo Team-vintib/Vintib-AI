@@ -95,6 +95,15 @@ class SegmentationResult:
     garment_crop: Image.Image | None = None
 
 
+@dataclass(frozen=True)
+class GarmentCrop:
+    """의류 검출 + bbox 크롭 + 마스크 밖 검정 채움 결과(`Sam3PcsSegmenter.crop_garment`)."""
+
+    image: Image.Image  # 마스크 밖이 검정인 크롭 이미지
+    crop_box: tuple[int, int, int, int]  # 원본 기준 절대 픽셀 xyxy(여백 포함, 경계 clamp)
+    garment_mask: np.ndarray  # (H, W) uint8, 원본 이미지 좌표계 전체 의류 마스크
+
+
 class DefectSegmenter(ABC):
     """이미지 한 장 → 하자/양성 인스턴스 + 의류 마스크. **여기가 모델 교체 경계다.**"""
 
@@ -369,15 +378,17 @@ class Sam3PcsSegmenter(DefectSegmenter):
         bbox = tuple(float(v) for v in boxes[picked].tolist())
         return mask, bbox
 
-    def _crop_and_mask_to_garment(self, image: Image.Image):
-        """의류 영역을 찾아 bbox로 자른 뒤 마스크 밖을 검정으로 채운다.
+    def crop_garment(self, image: Image.Image) -> GarmentCrop | None:
+        """의류 영역을 찾아 bbox로 자른 뒤 마스크 밖을 검정으로 채운다(**하자 탐지 없이**).
 
-        반환: (탐지에 쓸 이미지, crop_box 절대 픽셀 또는 None, 전체 좌표 의류 마스크 또는 None).
-        의류를 못 찾으면 (원본, None, None).
+        품질검수(`segment`)·분류·임베딩이 같은 전처리를 쓰도록 공개한 진입점이다. 모델은
+        지연 로드되며(`SegmenterNotReady`가 올라올 수 있다), 의류를 못 찾으면 `None`이다 —
+        호출자가 원본으로 폴백할지 정한다("하자 없음"과 "탐지 실패"를 뭉개지 않는 원칙).
         """
+        self._ensure_loaded()
         picked = self._detect_garment(image)
         if picked is None:
-            return image, None, None
+            return None
         garment_mask_full, garment_bbox = picked
 
         crop_box = _pad_bbox_clamped(garment_bbox, self._config["garment_crop_pad_ratio"], image.size)
@@ -387,8 +398,9 @@ class Sam3PcsSegmenter(DefectSegmenter):
 
         arr = np.array(crop_image)
         arr[mask_in_crop == 0] = 0
-        masked_crop = Image.fromarray(arr)
-        return masked_crop, crop_box, garment_mask_full
+        return GarmentCrop(
+            image=Image.fromarray(arr), crop_box=crop_box, garment_mask=garment_mask_full
+        )
 
     def _instances_from(
         self,
@@ -450,8 +462,12 @@ class Sam3PcsSegmenter(DefectSegmenter):
         image = load_source_image(target.image_urls[image_index])
         full_size_wh = image.size  # (width, height)
 
-        detect_image, crop_box, garment_mask = self._crop_and_mask_to_garment(image)
-        cropped = crop_box is not None
+        garment = self.crop_garment(image)
+        cropped = garment is not None
+        # 의류를 못 찾으면 크롭·마스킹 없이 원본 그대로 탐지한다.
+        detect_image = garment.image if garment else image
+        crop_box = garment.crop_box if garment else None
+        garment_mask = garment.garment_mask if garment else None
 
         vision_embeds = self._vision_embeds(detect_image)
         defect_instances = self._instances_from(
@@ -479,8 +495,8 @@ class Sam3PcsSegmenter(DefectSegmenter):
             garment_mask=garment_mask,
             base_image=image,
             size=(full_size_wh[1], full_size_wh[0]),
-            # cropped=False면 _crop_and_mask_to_garment()가 원본을 그대로 돌려준 것이라
-            # (의류를 못 찾음) 임베딩용 크롭으로 쓸 수 없다 — 그때만 None.
+            # cropped=False면 crop_garment()가 None(의류를 못 찾음)이라 원본을 그대로 쓴 것이라
+            # 임베딩용 크롭으로 쓸 수 없다 — 그때만 None.
             garment_crop=detect_image if cropped else None,
         )
 
