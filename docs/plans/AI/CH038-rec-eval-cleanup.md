@@ -1,8 +1,11 @@
 # CH038 추천 후속 — 임베딩 삭제 API와 개인화 추천 평가·조정
 
-> 상태: **검토 대기** — 승인 전에는 코드를 고치지 않는다.
-> 에픽 `[REC] 추천`(`S15P11A108-206`). 구현은 `AI/` 폴더에서 연 세션에서 한다.
-> 선행: CH035 1단계(PR `[REC] 개인화 추천을 의류 임베딩 기반으로 전환`)가 머지돼 있어야 한다.
+> 상태: **1·2단계 승인됨 (2026-12-03)** — 3단계는 2단계 평가 결과를 본 뒤 범위를 추가해 다시 승인받는다.
+> 에픽 `[REC] 추천`(`S15P11A108-206`). Jira: 1단계 `S15P11A108-604`, 2·3단계 `S15P11A108-605`.
+> 구현은 `AI/` 폴더에서 연 세션에서 한다.
+> 선행: CH035 1단계(PR `[REC] 개인화 추천을 의류 임베딩 기반으로 전환`). 머지 전에는
+> `feat/206-rec-eval-cleanup` 브랜치를 그 위에 쌓고, 머지 후 `develop-AI`로 리베이스한다.
+> 미결정 1은 제안대로 합성(A)으로 먼저 결론을 낸다. 미결정 2(2%p)는 시드 3회 표준편차를 보고 판단한다.
 
 ## 배경/목표
 
@@ -252,18 +255,30 @@ python run_rec_eval.py --embeddings artifacts/embeddings.npz          # 합성�
 
 ### 1단계
 
-- [ ] `embedding_store.delete_product_embedding` + `DELETE /recommend/products/{product_id}/embedding`
-- [ ] 테스트(SQLite 삭제·멱등·후보 동시 삭제, 라우터 204·503)
-- [ ] `api-reference.md` 갱신, CH036 체크리스트 1-D 이동 표시
-- [ ] `ruff check .` / `black --check .` / `pytest -q`
+- [x] `embedding_store.delete_product_embedding` + `DELETE /recommend/products/{product_id}/embedding`
+- [x] 테스트(SQLite 삭제·멱등·후보 동시 삭제, 라우터 204·422·503)
+- [x] `api-reference.md` 갱신, CH036 체크리스트 1-D 이동 표시(CH036 쪽에 이미 반영)
+- [x] `ruff check .` / `black --check .` / `pytest -q` (1335 passed, 23 skipped)
 
 ### 2단계
 
-- [ ] `profile.weigh_signals`에 `type_weights` 인자 추가(기본값 동일) + 테스트
-- [ ] `validation/REC/personalize-eval/`: 임베딩 내보내기, 합성 페르소나, 지표, 스윕, 리포트
-- [ ] `test_rec_eval_metrics.py`: 지표 계산을 작은 합성 벡터로 검증(CI에서 실행)
-- [ ] 실데이터 신호 내보내기 SQL(회원 id 해시, 출력 gitignore)
+- [x] `profile.weigh_signals`에 `type_weights` 인자 추가(기본값 동일) + 테스트
+- [x] `validation/REC/personalize-eval/`: 임베딩 내보내기, 합성 페르소나, 지표, 스윕, 리포트
+- [x] `test_rec_eval_metrics.py`: 지표 계산을 작은 합성 벡터로 검증(CI에서 실행)
+- [x] 실데이터 신호 내보내기 SQL(회원 id 해시, 출력 gitignore)
 - [ ] 사용자 로컬 실행 → "평가 결과"에 기록
+
+### 구현 중 확인·변경한 것
+
+- 신호 SQL은 `\copy` 대신 `\pset format csv` + `\o`로 쓴다. psql은 `\copy` 안에서 `:'salt'`를 치환하지
+  않는다. DDL이 없어 읽기 전용 계정으로도 돈다(psql 12+). `salt`가 없으면 멈춘다.
+- `tryon_result.status = 'SUCCESS'` 조건은 **BE 확인 필요**다. `BE/docs/db/schema.sql`에는 `status` 컬럼이
+  없고 엔티티(`TryOnResult.java`)와 047 2.3에는 있다. SQL에 주석으로 표시했다.
+- 스윕은 (반감기, 묶음 임계값, 가중치, k)마다 하한 없이 최근접을 한 번 구하고, 코사인 하한 4개는 `merge`에서
+  거른다. 상위 k를 거른 결과와 거른 뒤 상위 k가 같아서 결과는 동일하고 약 4배 빠르다.
+- 채택 마진: 현재 설정의 시드 3회 표준편차가 2%p를 넘으면 표준편차의 2배, 아니면 2%p(미결정 2).
+  실데이터는 회원 30명 이상일 때만 판정에 쓴다.
+- 합성 데이터 스모크 실행(상품 360개·6개 카테고리)으로 리포트·CSV 생성까지 확인했다. 숫자는 의미 없다.
 
 ### 3단계
 
