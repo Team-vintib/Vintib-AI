@@ -32,6 +32,7 @@ from app.recommend.personalize.schemas import (
 FetchEmbeddings = Callable[[Iterable[int]], dict[int, Sequence[float]]]
 FindNearest = Callable[..., Sequence[embedding_store.NearestGarment]]
 SyncCandidates = Callable[[Iterable[int]], embedding_store.CandidateSyncResult]
+DeleteEmbedding = Callable[[int], bool]
 
 
 class VectorStoreUnavailable(Exception):
@@ -44,11 +45,13 @@ class PersonalizeService:
         fetch_embeddings: FetchEmbeddings = embedding_store.fetch_garment_embeddings,
         find_nearest: FindNearest = embedding_store.find_nearest,
         sync_candidates: SyncCandidates = embedding_store.sync_candidates,
+        delete_embedding: DeleteEmbedding = embedding_store.delete_product_embedding,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._fetch_embeddings = fetch_embeddings
         self._find_nearest = find_nearest
         self._sync_candidates = sync_candidates
+        self._delete_embedding = delete_embedding
         self._clock = clock
 
     def recommend(self, request: PersonalizedRequest) -> PersonalizedResponse:
@@ -101,6 +104,10 @@ class PersonalizeService:
         return CandidateSyncResponse(
             candidates=result.candidates, without_embedding=result.without_embedding
         )
+
+    def delete_embedding(self, product_id: int) -> bool:
+        """상품 임베딩·후보 행을 지운다. 지운 임베딩이 있었는지를 돌려준다(없어도 정상)."""
+        return self._call(self._delete_embedding, product_id)
 
     @staticmethod
     def _call(func, *args, **kwargs):

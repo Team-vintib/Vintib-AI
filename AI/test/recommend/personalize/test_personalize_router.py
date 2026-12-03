@@ -24,6 +24,7 @@ class _FakeService(PersonalizeService):
     def __init__(self, fail: bool = False) -> None:
         self.requests: list[PersonalizedRequest] = []
         self.synced: list[list[int]] = []
+        self.deleted: list[int] = []
         self._fail = fail
 
     def recommend(self, request):
@@ -45,6 +46,12 @@ class _FakeService(PersonalizeService):
             raise VectorStoreUnavailable("down")
         self.synced.append(list(product_ids))
         return CandidateSyncResponse(candidates=len(set(product_ids)), without_embedding=0)
+
+    def delete_embedding(self, product_id):
+        if self._fail:
+            raise VectorStoreUnavailable("down")
+        self.deleted.append(product_id)
+        return product_id != 404
 
 
 @pytest.fixture
@@ -145,3 +152,24 @@ def test_similar_route_still_resolves(fake):
     """새 경로가 `/recommend/products/{id}/similar`를 가로채지 않는다."""
     resp = client.get("/recommend/products/42/similar", params={"k": 0})
     assert resp.status_code == 422  # similar 라우터의 k 검증에 도달했다는 뜻
+
+
+def test_delete_embedding_204(fake):
+    resp = client.delete("/recommend/products/7/embedding")
+    assert resp.status_code == 204
+    assert resp.content == b""
+    assert fake.deleted == [7]
+
+
+def test_delete_embedding_204_even_when_nothing_deleted(fake):
+    assert client.delete("/recommend/products/404/embedding").status_code == 204
+
+
+@pytest.mark.parametrize("product_id", ["0", "-1"])
+def test_delete_embedding_422_for_non_positive_id(fake, product_id):
+    assert client.delete(f"/recommend/products/{product_id}/embedding").status_code == 422
+    assert fake.deleted == []
+
+
+def test_delete_embedding_503_when_vector_store_down(failing):
+    assert client.delete("/recommend/products/7/embedding").status_code == 503

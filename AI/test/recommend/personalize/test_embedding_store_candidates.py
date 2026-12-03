@@ -115,6 +115,30 @@ def test_candidate_filter_is_open_until_first_sync(sqlite_engine):
     assert _filtered_ids(sqlite_engine) == [2, 3]
 
 
+def test_delete_removes_embedding_and_candidate_together(sqlite_engine):
+    _insert_embeddings(sqlite_engine, {1: _vec(1), 2: _vec(0, 1)})
+    embedding_store.sync_candidates([1, 2])
+
+    assert embedding_store.delete_product_embedding(1) is True
+    assert _candidate_ids(sqlite_engine) == [2]
+    with sqlite_engine.connect() as conn:
+        left = conn.execute(select(ProductGarmentEmbedding.product_id)).scalars().all()
+    assert left == [2]
+
+
+def test_delete_missing_product_is_false_and_idempotent(sqlite_engine):
+    _insert_embeddings(sqlite_engine, {1: _vec(1)})
+    assert embedding_store.delete_product_embedding(99) is False
+    assert embedding_store.delete_product_embedding(1) is True
+    assert embedding_store.delete_product_embedding(1) is False
+
+
+def test_delete_works_without_candidate_table(sqlite_engine):
+    # sqlite_engine은 후보 테이블 없이 시작한다(첫 사용 시 만들어야 한다).
+    _insert_embeddings(sqlite_engine, {1: _vec(1)})
+    assert embedding_store.delete_product_embedding(1) is True
+
+
 def test_init_schema_includes_candidate_table():
     assert "product_recommend_candidate" in Base.metadata.tables
 
