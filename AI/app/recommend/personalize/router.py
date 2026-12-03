@@ -1,38 +1,50 @@
-"""개인화 상품 추천 API 레이어.
+"""개인화 상품 추천 API 레이어 — BE 야간 배치 전용(내부망, Caddy 라우트 없음).
 
-요청 검증·응답 변환만 담당하고 로직은 service에 위임한다. 익명/신규/필터 0건은 정상 경로
-(200, 폴백)이며, 카탈로그(아이템 임베딩) 미생성만 503으로 매핑한다. 기존 graph 엔드포인트
-(/recommend/graph, /recommend/{entity}/{id}/similar)와 경로 충돌이 없다.
+- `PUT /recommend/products/candidates`: 노출 가능 상품 id 전체로 추천 후보를 교체한다.
+- `POST /recommend/products/personalized`: 회원 1명의 행동 신호로 추천 후보를 계산한다.
 
-설계: .claude/plans/ai/002-personalized-recommendation-mvp.md
+요청 검증·응답 변환만 하고 로직은 service에 위임한다. 쓸 수 있는 신호가 없는 것은 정상
+경로(200, `strategy: "none"`)이고, 벡터 DB 장애만 503이다. 응답은 BE 봉투 없이 그대로 내려간다.
+
+설계: `docs/plans/AI/CH035-personalized-rec-clip.md`
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.recommend.personalize.schemas import RecommendResponse
+from app.recommend.personalize.schemas import (
+    CandidateSyncRequest,
+    CandidateSyncResponse,
+    PersonalizedRequest,
+    PersonalizedResponse,
+)
 from app.recommend.personalize.service import (
-    CatalogNotReady,
     PersonalizeService,
+    VectorStoreUnavailable,
     get_personalize_service,
 )
 
 router = APIRouter()
 
+_VECTOR_DB_UNAVAILABLE = "vector store unavailable"
 
-@router.get("/products", response_model=RecommendResponse)
-def get_personalized_products(
-    # TODO(BE): 인증 방식 확정 전 잠정으로 쿼리 수신. 확정 시 헤더/BE 주입으로 이전.
-    user_id: int | None = Query(None, description="유저 id(없으면 익명 → T0 인기순)"),
-    category_id: int | None = Query(None, description="카테고리 필터"),
-    brand_id: int | None = Query(None, description="브랜드 필터"),
-    page: int = Query(1, ge=1, description="1-base 페이지"),
-    size: int = Query(20, ge=1, le=100, description="페이지 크기(1~100)"),
+
+@router.post("/products/personalized", response_model=PersonalizedResponse)
+def recommend_personalized(
+    body: PersonalizedRequest,
     service: PersonalizeService = Depends(get_personalize_service),
-) -> RecommendResponse:
+) -> PersonalizedResponse:
     try:
-        return service.recommend(user_id, category_id, brand_id, page, size)
-    except CatalogNotReady as exc:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "item embedding artifact not built",
-        ) from exc
+        return service.recommend(body)
+    except VectorStoreUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, _VECTOR_DB_UNAVAILABLE) from exc
+
+
+@router.put("/products/candidates", response_model=CandidateSyncResponse)
+def sync_candidates(
+    body: CandidateSyncRequest,
+    service: PersonalizeService = Depends(get_personalize_service),
+) -> CandidateSyncResponse:
+    try:
+        return service.sync_candidates(body.product_ids)
+    except VectorStoreUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, _VECTOR_DB_UNAVAILABLE) from exc

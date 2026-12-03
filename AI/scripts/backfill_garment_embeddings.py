@@ -52,7 +52,7 @@ sys.path.insert(0, os.path.join(_REPO_ROOT, "worker", "models"))
 import httpx  # noqa: E402
 
 from app.recommend.personalize import embedding_store  # noqa: E402
-from app.recommend.personalize.catalog import VISIBLE_SALE_STATUS  # noqa: E402
+from app.recommend.personalize.embedding_store import VISIBLE_SALE_STATUS  # noqa: E402
 from sam3.contracts import BaseColor, GarmentCategory  # noqa: E402
 from sam3.garment_embedding import (  # noqa: E402
     EMBEDDING_MODEL_ID,

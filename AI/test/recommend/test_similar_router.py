@@ -94,3 +94,21 @@ def test_does_not_shadow_entity_graph_similar_route(client):
     similar_router에 가로채인 것이다."""
     resp = client.get("/recommend/brand/1/similar")
     assert resp.status_code != 422
+
+
+def test_service_enables_candidate_filter(monkeypatch):
+    """유사 상품 서빙은 추천 후보 필터를 켠다(CH035). 가격 책정은 같은 함수를 기본값(꺼짐)으로
+    쓰므로, 켜는 쪽은 이 서비스뿐이어야 한다."""
+    from app.recommend.personalize import embedding_store
+    from app.recommend.personalize.embedding_store import SimilarGarmentMatch
+
+    calls = []
+
+    def _fake_find_similar(product_id, k, category=None, candidates_only=False):
+        calls.append((product_id, k, category, candidates_only))
+        return [SimilarGarmentMatch(product_id=7, score=0.9)]
+
+    monkeypatch.setattr(embedding_store, "find_similar", _fake_find_similar)
+    resp = SimilarProductService().get_similar(42, 5, category="TOP_KNIT")
+    assert calls == [(42, 5, "TOP_KNIT", True)]
+    assert resp.items == [SimilarProduct(product_id=7, score=0.9)]

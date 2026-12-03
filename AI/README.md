@@ -136,6 +136,20 @@ AI/
 
 `--entity seller`로 같은 파이프라인을 상점 유사도에도 재사용할 수 있다(그룹 키만 상점 id로).
 
+## 상품 추천 — 유사 상품·개인화 (pgvector)
+
+유사 상품(`GET /recommend/products/{id}/similar`)과 개인화 추천
+(`POST /recommend/products/personalized`)은 품질검수 워커가 계산한 의류 CLIP 임베딩
+(`product_garment_embedding`)을 쓴다. 목업 카탈로그는 없다(CH035에서 제거). BE 배치가
+`PUT /recommend/products/candidates`로 노출 가능 상품을 먼저 알려 주면 두 조회 모두 그 안에서만
+고른다. 계약은 [`docs/api-reference.md`](./docs/api-reference.md) "상품 추천" 참고.
+
+- 저장소: `app/recommend/personalize/embedding_store.py`(후보 테이블은 첫 사용 시 자동 생성)
+- 랭킹: `app/recommend/personalize/profile.py`(신호 가중치·감쇠, 관심사 묶음, 자리 배분 — numpy만)
+- 임베딩이 없는 기존 상품은 `scripts/backfill_garment_embeddings.py`로 채운다.
+- pgvector 질의 테스트(`test_embedding_store_candidates.py`의 `test_pg_*`)는 로컬
+  `postgres-vector`가 떠 있을 때만 돈다(임시 스키마에서 돌고 지운다). 없으면 skip.
+
 ## 라이브 댓글 관리 정확도 평가 (오프라인)
 
 댓글 판정 API(`/chat/moderate`)와 반복질문 근거 경로의 **정확도**를 측정한다(S15P11A108-196).
