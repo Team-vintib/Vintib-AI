@@ -60,6 +60,11 @@ class AnswerStore(ABC):
     def clear(self) -> None:
         raise NotImplementedError
 
+    @abstractmethod
+    def clear_live(self, live_id: int) -> None:
+        """방송 하나의 답변만 지운다(방송 종료 시, CH037 1-C)."""
+        raise NotImplementedError
+
 
 class InMemoryAnswerStore(AnswerStore):
     """프로세스 인메모리 저장소. 단일 워커 전용(기본값)."""
@@ -87,6 +92,10 @@ class InMemoryAnswerStore(AnswerStore):
     def clear(self) -> None:
         self._by_ticket.clear()
 
+    def clear_live(self, live_id: int) -> None:
+        for ticket in [t for t, a in self._by_ticket.items() if a.live_id == live_id]:
+            del self._by_ticket[ticket]
+
 
 class RedisAnswerStore(AnswerStore):
     """Redis 공유 저장소 자리(빈 스텁).
@@ -105,6 +114,9 @@ class RedisAnswerStore(AnswerStore):
         raise NotImplementedError("RedisAnswerStore는 아직 구현되지 않았습니다 (S15P11A108-188)")
 
     def clear(self) -> None:
+        raise NotImplementedError("RedisAnswerStore는 아직 구현되지 않았습니다 (S15P11A108-188)")
+
+    def clear_live(self, live_id: int) -> None:
         raise NotImplementedError("RedisAnswerStore는 아직 구현되지 않았습니다 (S15P11A108-188)")
 
 

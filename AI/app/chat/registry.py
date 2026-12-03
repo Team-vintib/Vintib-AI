@@ -115,6 +115,14 @@ RETRIEVE_TOP_K = 3  # 평가 파이프라인(MockRetriever) 전용 — 이미 �
 # 전제) 넉넉하게 잡는다 — 그래도 무제한은 아니게 상한은 둔다.
 CHAT_RAG_CANDIDATE_LIMIT = 200
 
+# --- chat_rag job 수명(CH037 1-B) --------------------------------------------
+# 워커가 이 시간 안에 가져가지 않은 job은 만료로 버린다. 방송 중 질문이라 늦은 답은 흐름과
+# 어긋난다 — 워커를 나중에 켰을 때 지난 방송 질문을 처리하던 문제도 막는다.
+CHAT_RAG_JOB_TTL_SECONDS = 60.0
+# 접수 후 이 시간이 지나도 결과가 없으면 대기를 풀고 같은 질문 묶음을 다시 접수할 수 있다.
+# 워커가 아예 꺼져 있으면 폴링이 없어 만료 처리도 일어나지 않으므로 서비스가 스스로 푼다.
+CHAT_RAG_PENDING_TIMEOUT_SECONDS = 120.0
+
 
 def embedder_config(key: str | None = None) -> EmbedderConfig:
     """활성 임베더의 설정(모델 ID + 임계치)을 돌려준다."""

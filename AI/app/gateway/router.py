@@ -1,5 +1,7 @@
 import json
+import math
 import os
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import get_args
@@ -179,6 +181,22 @@ def _ingest_quality_attention_maps(result: dict) -> None:
         )
 
 
+def _release_abandoned_job(job: Job) -> None:
+    """워커가 끝내 결과를 내지 못한 job(만료·최종 실패)의 기능별 뒷정리.
+
+    `chat_rag`는 답변을 기다리는 티켓을 서비스의 대기 목록(`_pending`)에 올려 두는데, 결과가
+    오지 않으면 그 질문 묶음은 다시 접수되지 못한다. 여기서 대기를 풀어 다음 질문에서 다시
+    접수되게 한다(CH037 1-B). 다른 기능은 할 일이 없다.
+    """
+    if job.type != "chat_rag":
+        return
+    from app.chat.service import get_chat_service  # 순환 import 방지(아래 함수와 같은 이유)
+
+    ticket = job.payload.get("ticket")
+    if ticket:
+        get_chat_service().release_pending(ticket)
+
+
 def _ingest_chat_rag_result(job: Job, result: dict) -> None:
     """`chat_rag` 워커 결과(검색+랭킹+그라운딩+생성을 이미 마친 상태)를 답변 저장소에 반영한다.
 
@@ -221,12 +239,22 @@ def health_check() -> dict[str, str]:
 # ---------- 백엔드(Spring Boot)가 호출하는 쪽 ----------
 
 
-@router.post("/{feature}")
-def enqueue_job(feature: FeatureType, data: dict):
-    job = new_job(feature, data)
+def enqueue(feature: FeatureType, data: dict, *, ttl_seconds: float | None = None) -> Job:
+    """job을 큐에 넣는다. 프로세스 안에서 job을 만들 때(채팅 서비스 등) 쓰는 함수다.
+
+    `ttl_seconds`를 주면 그 시간 안에 워커가 가져가지 않은 job은 폴링 때 만료로 버려진다.
+    HTTP 경로(`POST /ai/{feature}`)는 유효시간을 받지 않는다 — 쿼리 파라미터로 노출하지 않으려고
+    라우트 함수와 분리했다.
+    """
+    job = new_job(feature, data, ttl_seconds=ttl_seconds)
     r.rpush(f"{QUEUE_PREFIX}{feature}", job.model_dump_json())
     store_job_result(job.job_id, "queued")
-    return {"job_id": job.job_id}
+    return job
+
+
+@router.post("/{feature}")
+def enqueue_job(feature: FeatureType, data: dict):
+    return {"job_id": enqueue(feature, data).job_id}
 
 
 @router.get("/jobs/{job_id}")
@@ -276,15 +304,33 @@ def poll_job(
     # 키가 만료돼, 한가한 워커가 죽은 것처럼 보인다.
     r.set(f"{WORKER_SEEN_PREFIX}{feature}", _now_iso(), ex=WORKER_SEEN_TTL_SECONDS)
 
-    item = r.blpop([f"{QUEUE_PREFIX}{feature}"], timeout=POLL_TIMEOUT_SECONDS)
-    if item is None:
-        return {"job": None}
+    # 만료된 job은 넘기지 않고 실패로 기록한 뒤 다음 job을 꺼낸다. 전체 대기 시간은 원래의
+    # BLPOP 한 번과 같게 맞춘다(만료 job이 쌓여 있어도 폴링이 길어지지 않게).
+    deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"job": None}
+        item = r.blpop([f"{QUEUE_PREFIX}{feature}"], timeout=max(1, math.ceil(remaining)))
+        if item is None:
+            return {"job": None}
 
-    _, raw_job = item
-    job = json.loads(raw_job)
+        _, raw_job = item
+        job = json.loads(raw_job)
+        parsed = Job.model_validate(job)
+        if parsed.is_expired():
+            _expire_job(parsed)
+            continue
 
-    store_job_result(job["job_id"], "processing")
-    return {"job": job}
+        store_job_result(job["job_id"], "processing")
+        return {"job": job}
+
+
+def _expire_job(job: Job) -> None:
+    """유효시간이 지난 job을 실패(만료)로 기록하고 기능별 뒷정리를 한다."""
+    print(f"[gateway] 만료된 job을 건너뜀(type={job.type}, job_id={job.job_id})")
+    store_job_result(job.job_id, "failed", error="expired")
+    _release_abandoned_job(job)
 
 
 @router.post("/workers/result")
@@ -313,7 +359,9 @@ def submit_result(
     if job.retry_count > MAX_RETRY:
         r.rpush(DEAD_LETTER_KEY, job.model_dump_json())
         store_job_result(job.job_id, "failed", error=error, worker_id=worker_id)
+        _release_abandoned_job(job)
     else:
+        # 다시 큐에 넣어도 `expires_at`은 그대로라, 유효시간이 지나면 다음 폴링에서 만료된다.
         r.rpush(f"{QUEUE_PREFIX}{job.type}", job.model_dump_json())
         store_job_result(job.job_id, "queued", worker_id=worker_id)
 
