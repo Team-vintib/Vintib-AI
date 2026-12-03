@@ -3,6 +3,7 @@
 > 상태: **1단계 승인됨 (2026-12-03)** — 요청 문서 발송 완료(BE 049, FE 044). AI 작업(1-B, 1-A)은
 > CH037 1단계 다음 순서다.
 > 2·3단계는 방향만 적었고, 착수할 때 이 문서에 세부를 추가해 다시 승인받는다.
+> Jira: 설계·요청 `S15P11A108-600`, 1-B `S15P11A108-602`, 1-A `S15P11A108-603`.
 > 구현은 `AI/` 폴더에서 연 세션에서 한다(루트 세션은 훅이 `AI/` 수정을 막는다).
 
 ## 배경/목표
@@ -135,13 +136,33 @@ AI 코드는 바꾸지 않는다. 아래를 요청 문서로 넘긴다.
 ### 1단계
 
 - [x] BE·FE 요청 문서 작성 (`docs/requests/BE/049-quality-inspection-recovery.md`, `docs/requests/FE/044-registration-pricing-and-reinspection.md`)
-- [ ] 1-B `grade_prices` + 대표 점수 registry 이전 + 테스트, `AI/docs/api-reference.md` 갱신
-- [ ] 1-A 평가 스크립트 작성 → 사용자 로컬 실행 → 결과를 이 문서에 기록
-- [ ] 1-A 의류 크롭 공개 메서드 + 테스트(`pytest.importorskip` 가드)
-- [ ] 1-A 판정에 따라 분류 워커 전처리 옵션 연결, 임계값 재조정
-- [ ] 1-A 워커 실행 안내 갱신
+- [x] 1-B `grade_prices` + 대표 점수 registry 이전(`GRADE_REPRESENTATIVE_SCORES`) + 테스트, `AI/docs/api-reference.md` 갱신
+- [x] 1-A 평가 스크립트 작성(`AI/validation/CLASS/garment-crop-effect-check/`)
+- [ ] 1-A 사용자 로컬 실행 → 결과를 아래 "1-A 측정 결과"에 기록
+- [x] 1-A 의류 크롭 공개 메서드 `Sam3PcsSegmenter.crop_garment()` + 테스트(스텁 모델로 CI에서 실행)
+- [ ] 1-A 판정에 따라 분류 워커 전처리 옵션 연결, 임계값 재조정 — 측정 결과 대기
+- [x] 1-A 워커 실행 안내 갱신(`worker/README.md`, `worker/.env.example`)
 - [ ] ~~1-D 임베딩 삭제 API + 테스트~~ → CH038 1단계로 이동
-- [ ] `ruff check .` / `black --check .` / `pytest -q`
+- [x] `ruff check .` / `black --check .` / `pytest -q` (1296 passed, 20 skipped)
+
+### 구현 중 확인·변경한 것
+
+- 1-B: AI 쪽에는 점수→등급 경계가 없어(`ConditionGrade` docstring의 `GRADE_THRESHOLDS`는 실재하지 않음)
+  대표 점수만 registry로 옮겼다. 등급 하나라도 가격을 못 내면 일부만 내지 않고 빈 목록으로 둔다.
+- 1-A: 계획의 `Sam3Segmenter`는 실제로 `Sam3PcsSegmenter`(`worker/models/sam3/segmenter.py`)다.
+  private `_crop_and_mask_to_garment`를 공개 `crop_garment()`로 바꾸고 `segment()`가 그것을 부른다
+  (의류 미검출 시 `None` → 원본으로 탐지, 기존 동작 동일).
+- 1-A 평가 스크립트는 BE 공개 API(`GET /api/categories`, `GET /api/products`, `GET /api/products/{id}`)로
+  정답 카테고리·색상과 대표 사진을 받는다. 채택 판정은 미결정 1의 제안 기준으로 출력하되 "확정 아님"으로 표기한다.
+
+### 1-A 측정 결과 (사용자 실행 대기)
+
+```bash
+cd AI/validation/CLASS/garment-crop-effect-check
+python crop_effect_eval.py --base-url https://<BE 주소> --limit 60
+```
+
+필요: torch, transformers>=5, SAM3 접근(HF 로그인), 분류 체크포인트 2개.
 
 ### 2단계
 
