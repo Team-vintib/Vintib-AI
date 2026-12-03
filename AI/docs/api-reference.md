@@ -38,6 +38,7 @@ BE는 `job_id`를 받으면 그걸로 `GET /ai/jobs/{job_id}`를 반복 호출(�
 | 유사 상품 | GET | `/recommend/products/{product_id}/similar` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
 | 추천 후보 동기화 | PUT | `/recommend/products/candidates` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
 | 개인화 추천 | POST | `/recommend/products/personalized` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
+| 임베딩 삭제 | DELETE | `/recommend/products/{product_id}/embedding` | 없음(내부망) | BE — 상품 삭제 커밋 후. 아래 "상품 추천" |
 | 워커 poll | GET | `/ai/workers/poll?feature={feature}` | `X-API-Key` | 워커(로컬 노트북) |
 | 워커 결과 제출 | POST | `/ai/workers/result` | `X-API-Key` | 워커 |
 | 워커 이미지 업로드 | POST | `/ai/workers/upload-image?prefix={prefix}` | `X-API-Key` | 워커 |
@@ -149,7 +150,7 @@ body는 feature별로 자유 형식 dict다(게이트웨이 레벨에서는 검�
 ## 상품 추천 (내부망 전용, 동기 응답)
 
 `/recommend/*`는 Caddy 라우트가 없어 외부에 노출되지 않는다. job 큐를 거치지 않고 바로
-응답하며, BE 봉투 없이 그대로 내려간다. 셋 다 품질검수 때 쌓이는 의류 CLIP 임베딩
+응답하며, BE 봉투 없이 그대로 내려간다. 이 경로들은 품질검수 때 쌓이는 의류 CLIP 임베딩
 (`product_garment_embedding`, pgvector)을 쓴다. 홈·상품 상세 조회 경로에서는 부르지 않는다.
 BE 야간 배치가 불러 결과를 BE 캐시에 넣는다(`docs/requests/BE/047`, CH034·CH035).
 
@@ -207,6 +208,14 @@ BE 야간 배치가 불러 결과를 BE 캐시에 넣는다(`docs/requests/BE/04
 
 응답 `{"product_id": 42, "items": [{"product_id": 7, "score": 0.91}]}`. 대상 상품에 임베딩이
 없으면 `items: []`(200). `k` 1~100.
+
+### `DELETE /recommend/products/{product_id}/embedding` — 상품 임베딩 삭제
+
+응답은 본문 없는 **204**다. BE가 상품을 삭제(커밋)한 뒤 부른다.
+
+- 임베딩 행과 추천 후보 행(`product_recommend_candidate`)을 한 트랜잭션으로 지운다.
+- 지울 게 없어도 204다(멱등). 재시도해도 안전하다.
+- `product_id`가 0 이하이면 422, 벡터 DB 장애는 503이다.
 
 ## 참고 — 자체 API 문서(Swagger)는 지금 외부에 안 열려 있음
 

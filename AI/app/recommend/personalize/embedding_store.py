@@ -366,3 +366,24 @@ def find_nearest(
         )
         for row in rows
     ]
+
+
+def delete_product_embedding(product_id: int) -> bool:
+    """상품 하나의 임베딩과 추천 후보 행을 한 트랜잭션으로 지운다(CH038).
+
+    임베딩 행을 지웠는지를 돌려준다. 없는 상품이면 `False`이고 예외는 아니다(멱등). 후보 테이블이
+    아직 없는 DB에서도 동작하도록 먼저 만든다. `SQLAlchemyError`는 잡지 않는다 — 서비스가
+    `VectorStoreUnavailable`로 바꾼다.
+    """
+    _ensure_candidate_table()
+    with Session(get_vector_engine()) as session:
+        session.execute(
+            delete(ProductRecommendCandidate).where(
+                ProductRecommendCandidate.product_id == product_id
+            )
+        )
+        result = session.execute(
+            delete(ProductGarmentEmbedding).where(ProductGarmentEmbedding.product_id == product_id)
+        )
+        session.commit()
+    return result.rowcount > 0
