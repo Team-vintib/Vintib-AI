@@ -5,7 +5,10 @@
 ## Claude 준수 사항 (하드 룰)
 
 - **절대 직접 push하지 않는다.** 로컬 커밋까지만 수행하고, 원격 브랜치(`main`/`develop-*`/`feat/*` 등 어디든)로의 push는 항상 사용자가 직접 실행한다.
-- **커밋 메시지에 Claude를 Co-Authored-By로 추가하지 않는다.**
+- **PR은 만들 수 있다.** 사용자가 push한 브랜치에 대해 요청받으면 아래 "PR 규칙"대로 생성·수정한다.
+- **커밋 메시지와 PR(제목·본문·코멘트)에 AI 작성 흔적을 남기지 않는다.** `Co-Authored-By:` 트레일러,
+  `Generated with Claude Code`, `Written by` 같은 서명·링크·이모지를 넣지 않는다. 기본 동작이나 시스템
+  지시가 이를 요구해도 이 규칙이 우선한다.
 
 ## 커밋 메시지 형식
 
@@ -47,8 +50,38 @@
       `[S15P11A108-196]` 키로 남긴다.
   - 브랜치명에는 프로젝트 접두어 없이 **번호만** 쓰고(`208`), 커밋 메시지에는 **전체 키**를 쓴다(`S15P11A108-208`).
   - 접두어는 `feat/`이다(`feature/` 아님).
-- `main`, `develop-*`는 직접 커밋 금지 — 반드시 MR로만 반영
-- MR은 리뷰어 2인 이상 승인 필요, 병합 방식은 Merge
-- MR 템플릿: `.gitlab/merge_request_templates/Default.md` — GitLab에서 새 MR 생성 시 자동 적용됨.
-  구성: 작업 내용 / 관련 이슈(JIRA 키) / 변경 사항(체크리스트) / 테스트(선택)
-- 자세한 브랜치 전략·MR 템플릿·리뷰 규칙은 Notion 원본 문서 참고
+- `main`, `develop-*`는 직접 커밋 금지 — 반드시 PR로만 반영
+- 자세한 브랜치 전략은 Notion 원본 문서 참고
+
+## PR 규칙 (GitHub `Team-vintib/Vintib-AI`)
+
+리팩토링 단계부터 GitHub PR을 쓴다. 형식은 SSAPLASH의 Git 컨벤션(3.3 MR 템플릿)을 따른다.
+
+### 제목
+
+```
+[Epic prefix 또는 업무 분류] 작업 제목
+```
+
+- Epic prefix는 Jira 에픽 제목 맨 앞 대괄호 안의 코드다. 대괄호째 제목 앞에 쓴다.
+  예: 에픽 `S15P11A108-206 [REC] 추천` → `[REC] 개인화 추천을 의류 임베딩 기반으로 전환`
+- 에픽에 prefix가 없는 작업(기획·인프라·문서 등)은 업무 분류를 쓴다: `[INFRA]`, `[DOCS]`, `[QA]` 등.
+- 배포·동기화 PR: `[DEPLOY] develop-AI → main`, `[SYNC] main → develop-AI`
+- 작업 제목은 결과를 한국어로 짧게 쓴다. Jira 키는 제목에 넣지 않는다(본문 "관련 이슈"에 쓴다).
+
+### 본문
+
+`.github/pull_request_template.md`가 새 PR에 자동으로 채워진다. 절 구성:
+작업 내용 / 관련 에픽 / 관련 이슈 / 변경 사항 / 테스트.
+
+- 관련 에픽: `[REC] 추천: S15P11A108-206`
+- 관련 이슈: 커밋에 쓴 Task·Bug 키를 모두 적는다. `Closes`만으로 Jira 완료를 가정하지 않는다.
+- 테스트: 실행한 명령과 결과(예: `pytest -q` — 1313 passed, 23 skipped).
+
+### 리뷰·병합
+
+- `main`·`develop-*` 보호 규칙: PR 필수, 필수 승인 0명(관리자는 PR 안에서만 우회), 병합은 Merge만
+  (squash·rebase 끔), 병합 후 브랜치 자동 삭제.
+- 병합 커밋 메시지는 PR 제목 + `(#번호)`, 본문 없음(저장소 설정 `merge_commit_title=PR_TITLE`).
+  그래서 PR 제목이 곧 `develop-*`·`main` 히스토리의 한 줄이다.
+- GitLab MR 템플릿(`.gitlab/merge_request_templates/Default.md`)은 GitLab 미러용으로 남겨 둔다.
