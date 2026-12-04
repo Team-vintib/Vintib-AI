@@ -13,7 +13,6 @@ import com.ssafy.backend.product.entity.Product;
 import com.ssafy.backend.product.entity.SaleStatus;
 import com.ssafy.backend.product.repository.CategoryRepository;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -127,19 +126,10 @@ public class HomeService {
             return List.of();
         }
 
-        // parentId → 그 바로 아래 자식 카테고리들. 트리 깊이가 늘어나도 재귀로 그대로 대응한다.
-        Map<Long, List<Category>> childrenByParentId = new LinkedHashMap<>();
-        all.forEach(category -> childrenByParentId
-                .computeIfAbsent(category.getParentId(), key -> new ArrayList<>())
-                .add(category));
-
         // 대분류 ID → 그 대분류에 속하는 카테고리 ID들(자기 자신 + 모든 하위 소분류, 깊이 무관).
+        CategoryTree tree = CategoryTree.of(all);
         Map<Long, List<Long>> categoryIdsByRoot = new LinkedHashMap<>();
-        roots.forEach(root -> {
-            List<Long> descendantIds = new ArrayList<>(List.of(root.getId()));
-            collectDescendantIds(root.getId(), childrenByParentId, descendantIds);
-            categoryIdsByRoot.put(root.getId(), descendantIds);
-        });
+        roots.forEach(root -> categoryIdsByRoot.put(root.getId(), tree.selfAndDescendantIds(root.getId())));
 
         List<Long> allCategoryIds = categoryIdsByRoot.values().stream().flatMap(List::stream).toList();
         // 탭 수 × 탭당 개수보다 넉넉히 가져와야 특정 탭에 상품이 몰려도 다른 탭이 비지 않는다.
@@ -154,15 +144,6 @@ public class HomeService {
         return roots.stream()
                 .map(root -> toSection(root, products, rootByCategoryId, memberId))
                 .toList();
-    }
-
-    /** {@code parentId} 아래 모든 하위 카테고리 ID를 깊이 제한 없이 {@code out}에 누적한다. */
-    private void collectDescendantIds(
-            Long parentId, Map<Long, List<Category>> childrenByParentId, List<Long> out) {
-        for (Category child : childrenByParentId.getOrDefault(parentId, List.of())) {
-            out.add(child.getId());
-            collectDescendantIds(child.getId(), childrenByParentId, out);
-        }
     }
 
     private CategoryProductSectionResponse toSection(
