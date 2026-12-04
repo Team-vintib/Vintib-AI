@@ -1,7 +1,7 @@
 # CH003 회원 홈 추천 영역을 개인화 추천으로 교체 (REC-001)
 
-> 상태: **승인됨 (2026-12-04)**
-> 에픽 `[REC] 추천`(`S15P11A108-206`). Jira 작업: 1단계 `S15P11A108-611`.
+> 상태: 1단계 **완료**(#13). 2단계는 BE 실제 코드에 맞춰 고쳐 **승인됨 (2026-12-04)**("2단계 착수 전 확인한 사실"·결정 8·9).
+> 에픽 `[REC] 추천`(`S15P11A108-206`). Jira 작업: 1단계 `S15P11A108-611`, 2단계 `S15P11A108-613`.
 > 근거 명세: `docs/requests/FE/045-home-personalized-recommendation.md`(구현 수준).
 > BE 짝: `docs/plans/BE/CH004-home-recommend.md` 2단계(`GET /api/home/recommendations`).
 > 리팩토링 기간에는 FE 담당 없이 한 사람이 구현한다(045 머리말). 구현은 `FE/` 폴더에서 연 세션에서 한다
@@ -26,6 +26,21 @@
 | 6 | 기준 브랜치 | **main에만 있는 FE 커밋이 31개**(예: `AppWorkerOffNotice.vue`, `DefaultLayout` 변경). develop-FE에만 있는 커밋은 0 | 착수 전에 `[SYNC] main → develop-FE` PR로 맞춘다 |
 | 7 | 섹션 머리말과 배치 | `HomeSection.vue`는 eyebrow·제목만 받고 부제 자리가 없다. 추천 섹션은 다른 섹션과 같은 4열 격자(`.product-grid`)를 쓴다 | `HomeSection`에 선택 prop `subtitle` 추가, 추천 섹션만 가로 선반으로 바꾼다 |
 | 8 | 추천 view model | `HomeRecommendedProductItem`은 `recommendationReason: string`만 가진다 | 대표 근거를 고르려면 근거 유형과 앵커가 필요하다. 필드를 추가한다 |
+
+## 2단계 착수 전 확인한 사실 (origin/develop-BE·develop-FE, 2026-12-04)
+
+BE CH004 2단계는 #11(`7afaaf2c`)로 develop-BE에 병합됐다. 1단계는 #13(`fb988c78`)으로 develop-FE에 병합됐고,
+작업 브랜치는 그 커밋까지 fast-forward했다.
+
+| # | 계획(2단계)의 가정 | 실제 | 반영 |
+| --- | --- | --- | --- |
+| 1 | 응답 항목에 근거 필드가 평평하게 있음(`item.reasonType` 등) | `{ items: [{ product: ProductCardResponse, reason: { type, anchorProductId, anchorProductName } }] }`. 근거는 `reason` 안에 있고 필드명은 `type` | DTO를 이 모양으로 두고, view model로 바꿀 때 `reason.type` → `reasonType`으로 옮긴다 |
+| 2 | 카드 DTO | BE `ProductCardResponse`는 FE의 `HomeProductCardResponse`와 필드가 같다(`isWished`는 회원이면 값이 있음) | `toHomeProductCardItem(item.product)`를 그대로 쓴다 |
+| 3 | 요청 | `GET /api/home/recommendations?size=` 인증 필요, `size` 1~20(기본 8). 비로그인 401, 범위 밖 400 | 로그인했을 때만 부른다. `size`는 8로 고정한다 |
+| 4 | 필드 확정(3단계) | BE에 Swagger(`@Schema`)가 있고 develop-BE의 `docs/APIs.md`에 `GET /home/recommendations` 행이 들어갔다 | 3단계를 2단계에 합친다(결정 8). `docs/APIs.md`는 BE가 이미 고쳤으므로 FE는 손대지 않는다(main 배포·SYNC로 들어온다) |
+| 5 | 찜한 상품 | BE는 찜한 상품·본인 상품·팔린 상품을 빼고, 한 판매자 상품은 2건까지 담는다 | 추천 카드에서 찜하면 다음 조회부터 빠진다. 화면 처리는 결정 9 |
+| 6 | 홈 로딩 | `HomePage.vue`는 `getHomeViewData`가 끝날 때까지 페이지 전체를 막고, 그 뒤 찜 상태(`wishStore.hydrateProducts`)와 등급 라벨(`loadProductGradeLabels`)을 홈 상품 목록으로 채운다 | 추천은 별도 상태로 두고, 결과가 오면 찜 상태·등급 라벨을 추천 상품에 대해 따로 채운다 |
+| 7 | 045 위치 | develop-AI에만 있다(main·develop-FE·develop-BE에는 없음) | 이 브랜치에서 지우지 않는다. "요청 문서 정리" 참고 |
 
 ## UX 결정 (2026-12-04, 045의 화면 부분을 대체)
 
@@ -108,19 +123,35 @@ eyebrow는 두 경우 모두 `Taste pick`을 유지한다.
 - 추천 섹션 스켈레톤 컴포넌트를 만든다(카드 자리 4개).
 - 목업을 두 벌 준비해 화면을 확인한다: 앵커 근거가 섞인 8건, 전부 폴백인 8건.
 
-### 2단계 — API 연결 (BE CH004 2단계 병합 후)
+### 2단계 — API 연결 (BE CH004 2단계 병합 후, 3단계 합침)
 
-- `homeViewApi.ts`에 응답 DTO(주석 `임시 view model / BE 확인 필요 (BE 047 3.2)`)와 `getHomeRecommendations(size = 8)`.
-  인증 필요(`skipAuth` 없음), `unwrapApiData`로 꺼낸다.
-- `getHomeViewData`: 로그인 시 `/home`·`/home/following`을 병렬로 부른다. following은 지금처럼 best-effort다.
-- 추천은 홈 본문과 **따로** 부른다. 홈 본문이 먼저 보이고, 추천 섹션은 스켈레톤 → 결과(실패·0건이면 숨김)로 바뀐다.
-  응답 항목은 `{ ...toHomeProductCardItem(item.product), reasonType, anchorProductId, anchorProductName }`로 바꾼다.
-- `toHomeViewData`에서 following 상품 → 추천 매핑과 `FOLLOWING_RECOMMENDATION_REASON`을 지운다.
-- `HomePage.vue`의 찜 상태·등급 라벨 조회가 추천 카드에도 그대로 적용되는지만 확인한다.
-
-### 3단계 — 계약 확정
-
-- BE Swagger로 응답 필드가 확정되면 임시 표시를 걷고 `docs/APIs.md` 홈 절에 `GET /home/recommendations`를 추가한다.
+- **API (`homeViewApi.ts`)**
+  - 응답 DTO: `HomeRecommendationResponse { items: HomeRecommendationItemResponse[] }`,
+    `HomeRecommendationItemResponse { product: HomeProductCardResponse; reason: RecommendationReasonResponse }`,
+    `RecommendationReasonResponse { type: string; anchorProductId: number | null; anchorProductName: string | null }`.
+    주석은 BE DTO 이름(`HomeRecommendationResponse` 등)을 근거로 단다.
+  - `getHomeRecommendations(size = 8): Promise<HomeRecommendedProductItem[]>`. 인증 필요(`skipAuth` 없음),
+    `unwrapApiData`로 꺼낸다. 항목은 `{ ...toHomeProductCardItem(item.product), reasonType: item.reason.type,
+    anchorProductId: item.reason.anchorProductId, anchorProductName: item.reason.anchorProductName }`로 바꾼다.
+  - 목업 모드(`VITE_HOME_API_ENABLED=false`)에서는 `homeMockRecommendedProductsMixed`를 돌려준다.
+  - `getHomeViewData`: 로그인 시 `/home`·`/home/following`을 `Promise.all`로 병렬 호출한다. following은 지금처럼
+    실패해도 `null`(best-effort)이다.
+  - `HomeViewData.recommendedProducts`를 지운다. 추천은 홈 본문 데이터가 아니라 따로 불러온 상태다.
+    목업의 `homeMockData.recommendedProducts`도 같이 지운다.
+- **타입 (`homeView.types.ts`)**
+  - `HomeRecommendationReasonType`은 BE `allowableValues`와 같다. 모르는 값이 와도 깨지지 않도록 view model의
+    `reasonType`은 `HomeRecommendationReasonType | string`으로 받는다(`toRecommendationHeader`는 이미 모르는 type을 건너뛴다).
+  - `임시 view model / BE 확인 필요 (BE 047 3.2)` 주석을 "BE `RecommendationReasonResponse` 기준" 주석으로 바꾼다(결정 8).
+- **화면 (`HomePage.vue`, `MemberHome.vue`)**
+  - `HomePage`에 추천 상태를 둔다: `'idle' | 'loading' | 'ready' | 'hidden'`과 추천 목록.
+  - 로그인 상태면 홈 본문과 **동시에** 추천 호출을 시작한다. 홈 본문이 오면 페이지를 그리고, 추천이 아직이면
+    추천 자리에 스켈레톤을 보인다. 성공·1건 이상이면 `ready`, 실패·0건이면 `hidden`이다.
+  - 로그인 상태가 바뀌어 다시 불러올 때 이전 요청 결과가 늦게 와서 덮어쓰지 않게 요청 순번으로 거른다.
+  - 추천 결과가 오면 `wishStore.hydrateProducts`와 등급 라벨 조회를 추천 상품에 대해서도 한다(기존 홈 상품 조회와 합친 Map).
+  - `MemberHome`은 `recommendedProducts`·`recommendationStatus`를 prop으로 받는다. `loading`이면
+    `HomeRecommendationSkeleton`, `ready`면 지금의 선반, 그 외는 아무것도 그리지 않는다.
+  - 홈 본문(`/home`)이 실패하면 지금처럼 오류 화면이다. 추천 실패는 오류 화면을 띄우지 않는다.
+- **찜 토글(결정 9)**: 추천 카드에서 찜해도 카드를 바로 빼지 않는다. 하트만 바뀌고, 다음 조회 때 BE가 뺀다.
 
 ## 검증
 
@@ -132,12 +163,16 @@ FE에는 테스트 러너가 없다. 단계마다 `npm run type-check`, `npm run
 - 추천 응답이 늦을 때(네트워크 속도 제한): 홈 본문이 먼저 보이고 추천 자리에 스켈레톤이 보인다.
 - 비로그인 홈: 추천 섹션 없음(`GuestHome`).
 - 선반: 마우스·터치·키보드로 넘겨진다. 화면 폭 3단계(데스크톱·태블릿·모바일)에서 다음 카드가 걸쳐 보인다.
-- 추천 카드에서 찜 토글 동작, `subtitle`·`caption`이 없는 다른 섹션·카드의 화면 변화 없음.
+- 추천 카드에서 찜 토글 동작(하트만 바뀌고 카드는 남음), `subtitle`·`caption`이 없는 다른 섹션·카드의 화면 변화 없음.
+- (2단계) 실데이터는 로컬에서 develop-BE를 띄우고 로그인해서 본다. 비밀번호 입력은 사용자가 하거나 seed 테스트 계정을 쓴다.
+  야간 배치 결과가 없는 회원은 폴백만 오므로 "지금 인기 있는 옷" 화면이 정상이다.
+- (2단계) 네트워크 패널에서 `/home`·`/home/following`이 동시에 나가고, `/home/recommendations?size=8`이 따로 나가는지 본다.
 - 앵커 이름: 20자 초과, 받침 있음·없음, 영문으로 끝나는 이름에서 부제가 자연스럽다.
 
 ## 요청 문서 정리
 
-- 045: 2단계까지 반영하면 삭제한다(3단계의 Swagger 확정은 이 계획 체크리스트로 남긴다).
+- 045: 2단계까지 반영하면 모두 처리된 것이다. 다만 045는 develop-AI에만 있어 FE 브랜치에서 지울 수 없다.
+  2단계 PR에는 처리 완료를 적고, 실제 삭제는 main 배포·SYNC 뒤 045가 있는 브랜치에서 한다(BE CH004의 047과 같은 방식).
 - 045는 develop-FE에 없고 develop-AI에만 있다. 이 브랜치에서는 삭제·수정하지 않고, 처리 상태는 아래 구현 목록으로 남긴다.
   - 1단계: 045 4절(화면) 중 `caption` prop은 반영, 카드마다 근거 문구·빈 상태 문구 유지는 "UX 결정"으로 대체.
     1·2·3절(API·문구·데이터 흐름)은 2단계.
@@ -168,6 +203,21 @@ FE에는 테스트 러너가 없다. 단계마다 `npm run type-check`, `npm run
 - (1단계) 관찰: 카드 한 줄이 붙은 카드는 본문이 한 줄 아래로 내려가 같은 줄 카드끼리 가격 높이가 어긋난다.
   "UX 결정"대로 두었다. 줄을 맞추려면 선반의 모든 카드에 빈 한 줄 자리를 두는 방법이 있다(미결정).
 
+- (2단계) `GuestHome`에는 추천 prop이 없다. 동적 컴포넌트에 그대로 넘기면 root 속성으로 새므로, `HomePage`의
+  `homeComponentProps`가 로그인했을 때만 `recommendedProducts`·`recommendationStatus`를 넘긴다.
+- (2단계) 요청 순번은 추천뿐 아니라 홈 본문 결과·오류 문구·`isLoading`·등급 라벨에도 걸었다. 이전 로드가 늦게 끝나도
+  새 로드 화면을 바꾸지 않는다.
+- (2단계) 회원 홈(`MemberHome`)은 원래 즉시 구매 상품 섹션을 그리지 않는다(develop-FE 그대로). 등급 라벨 합치기 확인은
+  경매 예정 상품으로 했다.
+- (2단계) 수동 확인은 로컬 BE 없이 headless Chrome에서 `/api/*`를 CDP로 가로채 가짜 세션·응답으로 했다(밖으로 나가는 요청 없음).
+  - 로그인: `/home`·`/home/following`·`/home/recommendations?size=8`이 같은 시각에 나가고, 뒤의 둘만 인증 헤더가 붙는다.
+  - 추천 응답을 2.5초 늦추면 홈 본문이 먼저 그려지고 추천 자리에 스켈레톤이 있다가 8장 선반으로 바뀐다
+    (화면 캡처는 앱 첫 진입 스플래시에 가려 DOM으로 확인).
+  - 부제 "찜한 '리바이스 501 워시드 데님'과 닮은 옷", 다른 묶음 카드만 한 줄, 모르는 type(`SOMETHING_NEW`)은 한 줄 없음.
+  - 전부 폴백: "지금 인기 있는 옷". 0건·500: 섹션·스켈레톤 없음, 홈 오류 문구 없음. 비로그인: 추천·following 요청 없음.
+  - 추천 카드 찜: `POST /users/1/wishes` 후 하트가 켜지고 카드 8장 그대로(결정 9).
+  - 추천 카드 8장 모두 등급 라벨, 홈 본문 경매 상품의 등급 라벨도 유지(서로 덮어쓰지 않음). 콘솔 오류 없음.
+
 ## 구현 목록
 
 ### 1단계
@@ -180,14 +230,17 @@ FE에는 테스트 러너가 없다. 단계마다 `npm run type-check`, `npm run
 - [x] 목업 두 벌(앵커 섞임 / 전부 폴백)
 - [x] type-check / lint / build + 목업 모드 수동 확인
 
-### 2단계
-- [ ] DTO(임시 표시) + `getHomeRecommendations`
-- [ ] `/home`·`/home/following` 병렬 호출, following 상품 매핑 제거(호출 유지)
-- [ ] 추천 호출 분리(스켈레톤 → 결과, 실패·0건 숨김)
-- [ ] type-check / lint / build + 실데이터 수동 확인, 045 삭제
-
-### 3단계
-- [ ] Swagger 대조 후 임시 표시 제거, `docs/APIs.md` 갱신
+### 2단계 (3단계 합침)
+- [x] Jira 작업 생성(에픽 `S15P11A108-206`, 라벨 FE): `S15P11A108-613`
+- [x] BE #11 병합 확인, 작업 브랜치를 develop-FE(`fb988c78`)까지 fast-forward
+- [x] DTO(BE 기준 주석) + `getHomeRecommendations`(목업 모드 포함)
+- [x] `/home`·`/home/following` 병렬 호출, `HomeViewData.recommendedProducts` 제거(following 상품 매핑은 1단계에서 제거됨)
+- [x] 추천 호출 분리(스켈레톤 → 결과, 실패·0건 숨김, 늦게 온 이전 응답 무시)
+- [x] 추천 상품의 찜 상태·등급 라벨 연결
+- [x] 임시 view model 표시 정리(결정 8)
+- [x] type-check / lint / build + API 가로채기 수동 확인
+- [ ] 실데이터 수동 확인(로컬 develop-BE + 로그인)
+- [ ] 045 처리 완료를 PR에 기록(삭제는 main 배포·SYNC 뒤)
 
 ## 확정한 결정 (2026-12-04)
 
@@ -200,3 +253,10 @@ FE에는 테스트 러너가 없다. 단계마다 `npm run type-check`, `npm run
 5. **배치.** 추천 섹션만 가로 선반으로 바꾼다. 다른 섹션의 격자는 이번 범위에 넣지 않는다.
 6. **모서리.** 기존 5px 토큰을 유지한다.
 7. **머리말 모양.** 기존 `HomeSection` 모양을 유지하고 부제만 더한다.
+
+## 확정한 결정 (2026-12-04, 2단계)
+
+8. **3단계 합침.** BE Swagger와 develop-BE의 `docs/APIs.md`로 필드가 확인됐으므로 2단계에서 임시 view model 표시를
+   걷는다. `docs/APIs.md`는 BE가 이미 고쳤으니 FE는 고치지 않는다.
+9. **추천 카드에서 찜.** 카드를 바로 빼지 않고 하트만 바꾼다. BE가 다음 조회에서 뺀다. 바로 빼면 선반이 줄어들고
+   대표 근거·부제가 바뀌어 화면이 흔들린다.
