@@ -8,6 +8,7 @@ CH035 개인화 추천의 랭킹 상수(유형 가중치·반감기·묶음 임�
 | --- | --- |
 | `rec_eval_data.py` | 임베딩 내보내기(npz), 합성 페르소나, 실데이터 신호 읽기 |
 | `export_rec_signals.sql` | BE DB에서 실데이터 신호를 내보내는 읽기 전용 SQL(회원 id 해시) |
+| `rec_eval_proxy_data.py` | 대리 데이터(DeepFashion In-shop) 임베딩·표본 npz 만들기(CH038 2.8) |
 | `rec_eval_metrics.py` | SimHit/CatHit/Hit/ILD/근접중복률/커버리지/τ (순수 numpy) |
 | `run_rec_eval.py` | 인메모리 최근접, 기준선, 200개 조합 스윕, 리포트 |
 | `test_rec_eval_metrics.py` | 지표·인메모리 최근접·페르소나 단위 테스트 |
@@ -26,3 +27,16 @@ python run_rec_eval.py --embeddings artifacts/embeddings.npz          # 합성�
 
 결과는 `artifacts/rec_eval_results.csv`와 `artifacts/rec_eval_report.md`에 쓰인다. 요약은 계획 문서의
 "평가 결과"에 옮겨 적는다.
+
+### 대리 데이터로 실행 (운영 임베딩이 없을 때, CH038 2.8)
+
+torch·transformers가 있는 환경(저장소 밖 venv 권장)에서 임베딩만 만들고, 하네스는 그대로 돌린다. 원본 데이터는 HF 캐시에만
+두고 저장소에 넣지 않는다.
+
+```bash
+python rec_eval_proxy_data.py embed --out artifacts/embeddings_deepfashion.npz        # --limit 50 으로 짧게 확인
+python run_rec_eval.py --embeddings artifacts/embeddings_deepfashion.npz --out artifacts/full/
+python rec_eval_proxy_data.py sample --src artifacts/embeddings_deepfashion.npz \
+    --out artifacts/embeddings_deepfashion_1000.npz --n 1000 --seed 0               # 풀 크기 민감도
+python run_rec_eval.py --embeddings artifacts/embeddings_deepfashion_1000.npz --out artifacts/s1000/
+```

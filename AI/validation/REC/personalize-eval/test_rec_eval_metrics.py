@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import rec_eval_data as data
 import rec_eval_metrics as metrics
+import rec_eval_proxy_data as proxy
 from run_rec_eval import InMemoryIndex
 
 from app.recommend.personalize.profile import Signal
@@ -167,3 +168,38 @@ def test_load_real_personas_drops_unusable(tmp_path):
     assert personas[0].heldout_product_id == 4
     assert (stats.members_total, stats.members_kept, stats.members_dropped_few_signals) == (3, 1, 2)
     assert stats.signals_dropped_no_embedding == 1
+
+
+# --- 대리 데이터(2.8) --------------------------------------------------------
+
+
+def test_proxy_selects_one_front_per_item():
+    item_ids = [
+        "MEN_Denim_id_00000080_01_2_side",
+        "MEN_Denim_id_00000080_02_1_front",
+        "MEN_Denim_id_00000080_01_1_front",
+        "WOMEN_Tees_Tanks_id_00000001_01_1_front",
+        "WOMEN_Tees_Tanks_id_00000001_01_3_back",
+        "WOMEN_Skirts_id_00000002_01_7_additional",
+    ]
+    cat1 = ["men", "men", "men", "women", "women", "women"]
+    cat2 = ["denim", "denim", "denim", "tees", "tees", "skirts"]
+    cat3 = [None, None, None, "tanks", "tanks", None]
+    rows, categories, products = proxy.select_front_items(item_ids, cat1, cat2, cat3)
+    # 정면이 없는 상품(id_00000002)은 빠지고, 묶음이 여럿이면 번호가 작은 묶음(01)을 쓴다.
+    assert products == ["id_00000001", "id_00000080"]
+    assert rows == [3, 2]
+    assert categories == ["women_tees_tanks", "men_denim"]
+
+
+def test_proxy_category_name_skips_missing_parts():
+    assert proxy.category_name("men", "denim", None) == "men_denim"
+    assert proxy.category_name("Women", "Tees", "Tanks") == "women_tees_tanks"
+    assert proxy.category_name("women", "skirts", "") == "women_skirts"
+
+
+def test_proxy_sample_rows_is_deterministic():
+    a = proxy.sample_rows(100, 10, seed=0)
+    assert np.array_equal(a, proxy.sample_rows(100, 10, seed=0))
+    assert len(set(a.tolist())) == 10 and np.all(np.diff(a) > 0)
+    assert np.array_equal(proxy.sample_rows(5, 10, seed=0), np.arange(5))
