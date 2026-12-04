@@ -14,6 +14,7 @@ const props = withDefaults(
     pricePrefix?: string
     actionTo?: RouteLocationRaw
     actionLabel?: string
+    caption?: string
   }>(),
   {
     isWished: false,
@@ -22,6 +23,7 @@ const props = withDefaults(
     pricePrefix: '',
     actionTo: undefined,
     actionLabel: undefined,
+    caption: undefined,
   },
 )
 
@@ -80,6 +82,7 @@ const formatPrice = (value?: number) => {
       </button>
     </span>
     <span class="product-card__body">
+      <span v-if="caption" class="product-card__caption">{{ caption }}</span>
       <span class="product-card__brand">{{ product.brandName }}</span>
       <span class="product-card__seller">판매자 {{ product.sellerName }}</span>
       <strong class="product-card__title">{{ product.title }}</strong>
@@ -224,6 +227,16 @@ const formatPrice = (value?: number) => {
   display: grid;
   gap: var(--space-1);
   padding: var(--space-2) 0 0;
+}
+
+.product-card__caption {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .product-card__brand {
