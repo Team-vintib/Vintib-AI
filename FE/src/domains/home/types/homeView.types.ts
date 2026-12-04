@@ -52,8 +52,21 @@ export interface HomeFollowedSellerItem {
   liveAt?: string
 }
 
+// 임시 view model / BE 확인 필요 (BE 047 3.2) — 추천 근거 유형
+export type HomeRecommendationReasonType =
+  | 'BID'
+  | 'PURCHASE'
+  | 'TRYON'
+  | 'WISH'
+  | 'INTEREST'
+  | 'POPULAR'
+  | 'LATEST'
+
 export interface HomeRecommendedProductItem extends HomeProductCardItem {
-  recommendationReason: string
+  // 임시 view model / BE 확인 필요 (BE 047 3.2)
+  reasonType: HomeRecommendationReasonType
+  anchorProductId: number | null
+  anchorProductName: string | null
 }
 
 export interface HomeCategoryProductSection {
