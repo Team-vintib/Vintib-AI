@@ -5,6 +5,7 @@ import { RouterLink } from 'vue-router'
 import { useAuthStore } from '@/domains/auth/stores/authStore'
 import CategoryProductTabs from '@/domains/home/components/CategoryProductTabs.vue'
 import HomeHeroCarousel from '@/domains/home/components/HomeHeroCarousel.vue'
+import HomeRecommendationSkeleton from '@/domains/home/components/HomeRecommendationSkeleton.vue'
 import HomeSearchPanel from '@/domains/home/components/HomeSearchPanel.vue'
 import HomeSection from '@/domains/home/components/HomeSection.vue'
 import LiveCard from '@/domains/home/components/LiveCard.vue'
@@ -15,7 +16,12 @@ import {
 } from '@/domains/home/constants/homeRecommendation'
 import { useHorizontalShelf } from '@/domains/home/composables/useHorizontalShelf'
 import { toRecommendationHeader } from '@/domains/home/utils/recommendationHeader'
-import type { HomePopularHostLive, HomeViewData } from '@/domains/home/types/homeView.types'
+import type {
+  HomePopularHostLive,
+  HomeRecommendationStatus,
+  HomeRecommendedProductItem,
+  HomeViewData,
+} from '@/domains/home/types/homeView.types'
 import type { ProductCategoryTabSection } from '@/domains/product/types/productList.types'
 import { ROUTE_NAMES, ROUTE_PATHS } from '@/shared/constants/routes'
 
@@ -27,6 +33,8 @@ const props = defineProps<{
   productGradeLabels: Map<number, string>
   popularHostLive: HomePopularHostLive | null
   categoryProductTabs: ProductCategoryTabSection[]
+  recommendedProducts: HomeRecommendedProductItem[]
+  recommendationStatus: HomeRecommendationStatus
 }>()
 
 const emit = defineEmits<{
@@ -34,7 +42,7 @@ const emit = defineEmits<{
 }>()
 
 const visibleRecommendations = computed(() =>
-  props.homeData.recommendedProducts.slice(0, RECOMMENDATION_VISIBLE_COUNT),
+  props.recommendedProducts.slice(0, RECOMMENDATION_VISIBLE_COUNT),
 )
 const recommendationHeader = computed(() => toRecommendationHeader(visibleRecommendations.value))
 const recommendShelfRef = ref<HTMLElement | null>(null)
@@ -148,8 +156,10 @@ const handleAvatarError = (event: Event) => {
       </div>
     </HomeSection>
 
+    <HomeRecommendationSkeleton v-if="recommendationStatus === 'loading'" />
+
     <HomeSection
-      v-if="visibleRecommendations.length > 0"
+      v-else-if="recommendationStatus === 'ready' && visibleRecommendations.length > 0"
       title-id="recommended-product-title"
       :eyebrow="RECOMMENDATION_EYEBROW"
       :title="recommendationHeader.title"

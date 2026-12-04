@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/domains/auth/stores/authStore'
-import { getHomeViewData } from '@/domains/home/api/homeViewApi'
+import { getHomeRecommendations, getHomeViewData } from '@/domains/home/api/homeViewApi'
 import GuestHome from '@/domains/home/components/GuestHome.vue'
 import MemberHome from '@/domains/home/components/MemberHome.vue'
 import { getPublicProfile } from '@/domains/profile/api/profileApi'
@@ -20,6 +20,8 @@ import type {
   HomeLiveCardItem,
   HomePopularHostLive,
   HomeProductCardItem,
+  HomeRecommendationStatus,
+  HomeRecommendedProductItem,
   HomeViewData,
 } from '@/domains/home/types/homeView.types'
 import type { ProductCategoryTabSection } from '@/domains/product/types/productList.types'
@@ -42,12 +44,25 @@ const wishedProductIds = computed(() => wishStore.wishedProductIds)
 const productGradeLabels = ref<Map<number, string>>(new Map())
 const popularHostLive = ref<HomePopularHostLive | null>(null)
 const categoryProductTabs = ref<ProductCategoryTabSection[]>([])
+// 추천은 홈 본문과 따로 불러온 상태다(홈 데이터에 넣지 않는다).
+const recommendedProducts = ref<HomeRecommendedProductItem[]>([])
+const recommendationStatus = ref<HomeRecommendationStatus>('idle')
+// 로그인 상태가 바뀌어 다시 불러올 때 이전 요청 결과가 늦게 와서 덮어쓰지 않게 거르는 순번이다.
+let homeLoadSequence = 0
+// GuestHome은 추천 prop이 없어 root attrs로 새지 않도록 회원 홈일 때만 넘긴다.
+const homeComponentProps = computed(() =>
+  authStore.isAuthenticated
+    ? {
+        recommendedProducts: recommendedProducts.value,
+        recommendationStatus: recommendationStatus.value,
+      }
+    : {},
+)
 
 const getHomeProducts = (data: HomeViewData) => {
   const productGroups: HomeProductCardItem[][] = [
     data.directSaleProducts,
     data.upcomingAuctionProducts,
-    data.recommendedProducts,
   ]
 
   return productGroups.flat().map((product) => ({
@@ -81,8 +96,9 @@ const handleToggleWish = async (productId: number) => {
   }
 }
 
-const loadProductGradeLabels = async (data: HomeViewData) => {
-  const productIds = [...new Set(getHomeProducts(data).map((product) => product.id))]
+// 상품 id의 등급 라벨을 조회해 기존 Map에 합친다(홈 상품과 추천 상품이 서로 덮어쓰지 않는다).
+const loadProductGradeLabels = async (ids: number[], sequence: number) => {
+  const productIds = [...new Set(ids)]
   const results = await Promise.allSettled(productIds.map((id) => getProductDetail(id)))
   const gradeLabels = new Map<number, string>()
 
@@ -92,7 +108,43 @@ const loadProductGradeLabels = async (data: HomeViewData) => {
     }
   })
 
-  productGradeLabels.value = gradeLabels
+  if (sequence !== homeLoadSequence) {
+    return
+  }
+
+  productGradeLabels.value = new Map([...productGradeLabels.value, ...gradeLabels])
+}
+
+// 추천 실패·0건은 오류 문구 없이 섹션만 숨긴다.
+const loadRecommendations = async (sequence: number) => {
+  try {
+    const items = await getHomeRecommendations()
+
+    if (sequence !== homeLoadSequence) {
+      return
+    }
+
+    if (items.length === 0) {
+      recommendedProducts.value = []
+      recommendationStatus.value = 'hidden'
+      return
+    }
+
+    recommendedProducts.value = items
+    recommendationStatus.value = 'ready'
+    wishStore.hydrateProducts(items.map((item) => ({ id: item.id, isWished: item.isWished })))
+    void loadProductGradeLabels(
+      items.map((item) => item.id),
+      sequence,
+    )
+  } catch {
+    if (sequence !== homeLoadSequence) {
+      return
+    }
+
+    recommendedProducts.value = []
+    recommendationStatus.value = 'hidden'
+  }
 }
 
 // 팔로워가 가장 많은 예약 라이브 호스트를 찾는다(홈 배너용). 개별 조회 실패는 무시한다.
@@ -156,24 +208,46 @@ const loadCategoryProductTabs = async () => {
 }
 
 const loadHomeData = async () => {
+  const sequence = ++homeLoadSequence
+
   isLoading.value = true
   errorMessage.value = ''
   productGradeLabels.value = new Map()
   popularHostLive.value = null
   categoryProductTabs.value = []
+  recommendedProducts.value = []
+
+  // 로그인 상태면 홈 본문과 동시에 추천 호출을 시작한다(본문 렌더를 기다리게 하지 않는다).
+  if (authStore.isAuthenticated) {
+    recommendationStatus.value = 'loading'
+    void loadRecommendations(sequence)
+  } else {
+    recommendationStatus.value = 'idle'
+  }
 
   try {
     const nextHomeData = await getHomeViewData({ isAuthenticated: authStore.isAuthenticated })
 
+    if (sequence !== homeLoadSequence) {
+      return
+    }
+
     homeData.value = nextHomeData
     wishStore.hydrateProducts(getHomeProducts(nextHomeData))
-    void loadProductGradeLabels(nextHomeData)
+    void loadProductGradeLabels(
+      getHomeProducts(nextHomeData).map((product) => product.id),
+      sequence,
+    )
     void loadPopularHostLive(nextHomeData)
     void loadCategoryProductTabs()
   } catch {
-    errorMessage.value = '홈 데이터를 불러오지 못했습니다.'
+    if (sequence === homeLoadSequence) {
+      errorMessage.value = '홈 데이터를 불러오지 못했습니다.'
+    }
   } finally {
-    isLoading.value = false
+    if (sequence === homeLoadSequence) {
+      isLoading.value = false
+    }
   }
 }
 
@@ -208,6 +282,7 @@ watch(
       :product-grade-labels="productGradeLabels"
       :popular-host-live="popularHostLive"
       :category-product-tabs="categoryProductTabs"
+      v-bind="homeComponentProps"
       @toggle-wish="handleToggleWish"
     />
   </DefaultLayout>
