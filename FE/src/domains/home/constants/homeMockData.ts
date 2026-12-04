@@ -479,8 +479,6 @@ export const homeMockData: HomeViewData = {
       liveAt: '2026-07-28T21:00:00+09:00',
     },
   ],
-  // 폴백 화면 확인은 recommendedProducts를 homeMockRecommendedProductsFallback으로 바꿔 본다.
-  recommendedProducts: homeMockRecommendedProductsMixed,
   categoryProductSections: [
     {
       id: 'outer',

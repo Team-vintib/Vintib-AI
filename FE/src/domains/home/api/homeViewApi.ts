@@ -1,10 +1,12 @@
-import { homeMockData } from '@/domains/home/constants/homeMockData'
+import { homeMockData, homeMockRecommendedProductsMixed } from '@/domains/home/constants/homeMockData'
+import { RECOMMENDATION_VISIBLE_COUNT } from '@/domains/home/constants/homeRecommendation'
 import type {
   HomeCategoryProductSection,
   HomeFollowedSellerItem,
   HomeLiveCardItem,
   HomeProductCardItem,
   HomeProductSaleStatus,
+  HomeRecommendedProductItem,
   HomeViewData,
 } from '@/domains/home/types/homeView.types'
 import { http } from '@/shared/api/http'
@@ -85,6 +87,24 @@ interface FollowingContentResponse {
   followedSellers?: HomeFollowedSellerResponse[]
 }
 
+// BE `RecommendationReasonResponse` 기준 (REC-001)
+interface RecommendationReasonResponse {
+  type: string
+  anchorProductId: number | null
+  anchorProductName: string | null
+}
+
+// BE `HomeRecommendationItemResponse` 기준 (REC-001)
+interface HomeRecommendationItemResponse {
+  product: HomeProductCardResponse
+  reason: RecommendationReasonResponse
+}
+
+// BE `HomeRecommendationResponse` 기준 (REC-001)
+interface HomeRecommendationResponse {
+  items: HomeRecommendationItemResponse[]
+}
+
 interface GetHomeViewDataOptions {
   isAuthenticated?: boolean
 }
@@ -147,10 +167,35 @@ export const getHomeViewData = async ({
     return homeMockData
   }
 
-  const homeContent = await getHomeContent()
-  const followingContent = isAuthenticated ? await getOptionalFollowingContent() : null
+  // 로그인 시 /home과 /home/following을 동시에 호출한다. following은 실패해도 null(best-effort)이다.
+  const [homeContent, followingContent] = await Promise.all([
+    getHomeContent(),
+    isAuthenticated ? getOptionalFollowingContent() : Promise.resolve(null),
+  ])
 
   return toHomeViewData(homeContent, followingContent)
+}
+
+// 로그인 회원의 개인화 추천. 홈 본문과 따로 호출한다(인증 필요).
+export const getHomeRecommendations = async (
+  size = RECOMMENDATION_VISIBLE_COUNT,
+): Promise<HomeRecommendedProductItem[]> => {
+  if (!HOME_API_ENABLED) {
+    // 폴백 화면 확인은 homeMockRecommendedProductsFallback으로 바꿔 본다.
+    return homeMockRecommendedProductsMixed
+  }
+
+  const { data } = await http.get<ApiResponse<HomeRecommendationResponse>>(
+    '/home/recommendations',
+    { params: { size } },
+  )
+
+  return unwrapApiData(data).items.map((item) => ({
+    ...toHomeProductCardItem(item.product),
+    reasonType: item.reason.type,
+    anchorProductId: item.reason.anchorProductId,
+    anchorProductName: item.reason.anchorProductName,
+  }))
 }
 
 const getHomeContent = async () => {
@@ -200,8 +245,6 @@ const toHomeViewData = (
     directSaleProducts: homeContent.onSaleProducts.map(toHomeProductCardItem),
     upcomingAuctionProducts: homeContent.upcomingAuctionProducts.map(toHomeProductCardItem),
     followedSellers,
-    // CH003 2단계에서 GET /home/recommendations 결과로 채운다. following 상품은 홈에서 내렸다(CH003 확정한 결정 1).
-    recommendedProducts: [],
     categoryProductSections,
   }
 }

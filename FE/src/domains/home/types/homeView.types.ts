@@ -52,7 +52,7 @@ export interface HomeFollowedSellerItem {
   liveAt?: string
 }
 
-// 임시 view model / BE 확인 필요 (BE 047 3.2) — 추천 근거 유형
+// 추천 근거 유형 — BE `RecommendationReasonResponse`(REC-001) 기준
 export type HomeRecommendationReasonType =
   | 'BID'
   | 'PURCHASE'
@@ -63,8 +63,9 @@ export type HomeRecommendationReasonType =
   | 'LATEST'
 
 export interface HomeRecommendedProductItem extends HomeProductCardItem {
-  // 임시 view model / BE 확인 필요 (BE 047 3.2)
-  reasonType: HomeRecommendationReasonType
+  // BE `RecommendationReasonResponse`(REC-001) 기준
+  // BE가 새 값을 더해도 깨지지 않게 문자열도 받는다. 모르는 값은 toRecommendationHeader가 건너뛴다.
+  reasonType: HomeRecommendationReasonType | string
   anchorProductId: number | null
   anchorProductName: string | null
 }
@@ -87,6 +88,8 @@ export interface HomeViewData {
   directSaleProducts: HomeProductCardItem[]
   upcomingAuctionProducts: HomeProductCardItem[]
   followedSellers: HomeFollowedSellerItem[]
-  recommendedProducts: HomeRecommendedProductItem[]
   categoryProductSections: HomeCategoryProductSection[]
 }
+
+// 홈 추천 섹션 상태: 비로그인(idle) / 불러오는 중 / 표시 / 숨김(0건·실패)
+export type HomeRecommendationStatus = 'idle' | 'loading' | 'ready' | 'hidden'
