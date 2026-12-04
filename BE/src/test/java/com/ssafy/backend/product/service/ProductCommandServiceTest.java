@@ -29,6 +29,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
@@ -47,13 +48,17 @@ class ProductCommandServiceTest {
     private CategoryRepository categoryRepository;
 
     @Mock
+    private ApplicationEventPublisher eventPublisher;
+
+    @Mock
     private Member seller;
 
     private ProductCommandService productCommandService;
 
     @BeforeEach
     void setUp() {
-        productCommandService = new ProductCommandService(productRepository, memberRepository, categoryRepository);
+        productCommandService = new ProductCommandService(
+                productRepository, memberRepository, categoryRepository, eventPublisher);
     }
 
     @Test

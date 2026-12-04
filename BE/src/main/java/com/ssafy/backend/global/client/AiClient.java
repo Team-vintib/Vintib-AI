@@ -215,6 +215,18 @@ public class AiClient {
     }
 
     /**
+     * {@code DELETE /recommend/products/{productId}/embedding} — 삭제된 상품의 의류 임베딩과 추천
+     * 후보 행을 지운다(CH004 3단계, 요청 049 5번). 멱등이라 지울 게 없어도 204다. 상품 삭제 커밋 후
+     * {@code ProductEmbeddingCleanupHook}에서만 부른다.
+     */
+    public void deleteProductEmbedding(Long productId) {
+        aiRestClient.delete()
+                .uri("/recommend/products/{productId}/embedding", productId)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    /**
      * {@code DELETE /chat/lives/{liveId}/documents} — 방송 종료 시 근거 문서를 전부 지운다
      * (CH026 후속). 종료된 방송은 더 이상 채팅을 못 쳐서 반복질문이 다시 트리거될 일이 없어,
      * 그 시점부터 seed 문서가 영구히 안 쓰인다.

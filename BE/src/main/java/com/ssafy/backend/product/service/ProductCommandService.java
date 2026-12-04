@@ -13,6 +13,7 @@ import com.ssafy.backend.product.entity.SaleStatus;
 import com.ssafy.backend.product.repository.CategoryRepository;
 import com.ssafy.backend.product.repository.ProductRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,6 +26,7 @@ public class ProductCommandService {
     private final ProductRepository productRepository;
     private final MemberRepository memberRepository;
         private final CategoryRepository categoryRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
         @Transactional
         public ProductResponse createProduct(Long sellerId, ProductCreateRequest request) {
@@ -139,6 +141,8 @@ public class ProductCommandService {
         Product product = getOwnedEditableProduct(sellerId, productId);
 
         product.softDelete();
+        // AI 추천 임베딩 삭제 등은 커밋 후 리스너가 한다(CH004 3단계).
+        eventPublisher.publishEvent(new ProductDeletedEvent(product.getId()));
     }
 
     private Product getOwnedEditableProduct(Long sellerId, Long productId) {
