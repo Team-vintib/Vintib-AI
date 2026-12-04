@@ -32,8 +32,10 @@ __all__ = [
     "InternalTextCompsSource",
     "LlmWebSearchCompsSource",
     "MockCompsSource",
+    "build_comps_prompt",
     "build_comps_source",
     "build_query",
+    "parse_comps_response",
 ]
 
 # 카테고리를 쿼리에 붙일 때 쓰는 한국어 표기. enum 값을 그대로 넣으면 검색이 안 된다.
@@ -195,7 +197,7 @@ class LlmWebSearchCompsSource(CompsSource):
             response = gms.generate_content(
                 api_key=api_key,
                 model=model,
-                prompt=_comps_prompt(query),
+                prompt=build_comps_prompt(query),
                 timeout=self._config["timeout_seconds"],
                 max_output_tokens=self._config["max_output_tokens"],
             )
@@ -204,51 +206,7 @@ class LlmWebSearchCompsSource(CompsSource):
         return self._parse(response)
 
     def _parse(self, response: dict) -> CompsFetch:
-        candidates = response.get("candidates") or []
-        if not candidates:
-            return CompsFetch(
-                items=[],
-                notes=["응답에 candidates가 없습니다."],
-                reason=ReasonCode.no_search_performed,
-            )
-
-        finish_reason = candidates[0].get("finishReason") or None
-
-        grounding = candidates[0].get("groundingMetadata") or {}
-        searched = bool(grounding.get("groundingChunks") or grounding.get("webSearchQueries"))
-        if not searched:
-            # 그라운딩이 안 일어났다 — 검색 없이 지어낸 가격일 수 있으므로 응답을 통째로
-            # 버린다. 근거 없는 시세가 comps로 섞이는 것이 최악이다.
-            return CompsFetch(
-                items=[],
-                notes=["모델이 웹검색을 수행하지 않아 응답을 사용하지 않았습니다."],
-                reason=ReasonCode.no_search_performed,
-                finish_reason=finish_reason,
-            )
-
-        parts = candidates[0].get("content", {}).get("parts", [])
-        text = "".join(p.get("text", "") for p in parts)
-        rows, truncated = _extract_json_array_lenient(text)
-        if not rows:
-            return CompsFetch(
-                items=[],
-                notes=["검색 결과를 구조화하지 못했습니다."],
-                reason=ReasonCode.parse_failed,
-                finish_reason=finish_reason,
-            )
-
-        items = _rows_to_items(rows, self.key)[: self._config["max_comps"]]
-        if not items:
-            return CompsFetch(
-                items=[],
-                notes=["가격을 확인할 수 있는 매물이 없었습니다."],
-                reason=ReasonCode.insufficient_comps,
-                finish_reason=finish_reason,
-            )
-        notes = ["응답이 도중에 잘려 완결된 매물만 사용했습니다."] if truncated else []
-        return CompsFetch(
-            items=items, notes=notes, finish_reason=finish_reason, truncated=truncated
-        )
+        return parse_comps_response(response, source=self.key, max_comps=self._config["max_comps"])
 
 
 class InternalClipCompsSource(CompsSource):
@@ -559,6 +517,60 @@ def build_comps_source(key: str | None = None) -> CompsSource:
 # --- 파싱 (네트워크 없이 테스트되는 순수 함수들) ------------------------------
 
 
+def parse_comps_response(
+    response: dict, *, source: str = "llm_web_search", max_comps: int | None = None
+) -> CompsFetch:
+    """Gemini `generateContent` 원본 응답을 `CompsFetch`로 파싱한다(네트워크 없음).
+
+    `LlmWebSearchCompsSource`가 쓰는 파서 그대로다 — 그라운딩 없는 응답은 통째로 버린다.
+    `scripts/capture_gms_data.py`·`import_gms_observations.py`가 같은 함수를 재사용한다.
+    `max_comps`가 None이면 자르지 않는다.
+    """
+    candidates = response.get("candidates") or []
+    if not candidates:
+        return CompsFetch(
+            items=[],
+            notes=["응답에 candidates가 없습니다."],
+            reason=ReasonCode.no_search_performed,
+        )
+
+    finish_reason = candidates[0].get("finishReason") or None
+
+    grounding = candidates[0].get("groundingMetadata") or {}
+    searched = bool(grounding.get("groundingChunks") or grounding.get("webSearchQueries"))
+    if not searched:
+        # 그라운딩이 안 일어났다 — 검색 없이 지어낸 가격일 수 있으므로 응답을 통째로
+        # 버린다. 근거 없는 시세가 comps로 섞이는 것이 최악이다.
+        return CompsFetch(
+            items=[],
+            notes=["모델이 웹검색을 수행하지 않아 응답을 사용하지 않았습니다."],
+            reason=ReasonCode.no_search_performed,
+            finish_reason=finish_reason,
+        )
+
+    parts = candidates[0].get("content", {}).get("parts", [])
+    text = "".join(p.get("text", "") for p in parts)
+    rows, truncated = _extract_json_array_lenient(text)
+    if not rows:
+        return CompsFetch(
+            items=[],
+            notes=["검색 결과를 구조화하지 못했습니다."],
+            reason=ReasonCode.parse_failed,
+            finish_reason=finish_reason,
+        )
+
+    items = _rows_to_items(rows, source)[:max_comps]
+    if not items:
+        return CompsFetch(
+            items=[],
+            notes=["가격을 확인할 수 있는 매물이 없었습니다."],
+            reason=ReasonCode.insufficient_comps,
+            finish_reason=finish_reason,
+        )
+    notes = ["응답이 도중에 잘려 완결된 매물만 사용했습니다."] if truncated else []
+    return CompsFetch(items=items, notes=notes, finish_reason=finish_reason, truncated=truncated)
+
+
 # 프롬프트 안 예시 하나(few-shot) — quality_vlm/prompts.py(CH019)가 실측으로 확인한 것과
 # 같은 문제(지시문만 있으면 모델이 경계 판단을 지어냄)에 대한 같은 처방이다. 브랜드가 한글로만
 # 주어져도 모델이 영문 표기까지 스스로 고려하게 만드는 것도 이 예시가 보여준다 — 국내 중고
@@ -572,7 +584,8 @@ _COMPS_FEW_SHOT_ANSWER = (
 )
 
 
-def _comps_prompt(query: str) -> str:
+def build_comps_prompt(query: str) -> str:
+    """검색 쿼리 → 웹검색 프롬프트. `LlmWebSearchCompsSource`가 쓰는 것 그대로(공개)."""
     return (
         "너는 중고거래 시세 조사원이다. **목적은 이 상품과 동일한 상품(같은 브랜드 + 같은 "
         "모델/디자인)의 실제 거래가를 찾는 것**이다 — 브랜드나 모델이 다르면 카테고리가 같아도"

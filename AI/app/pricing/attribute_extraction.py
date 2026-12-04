@@ -27,6 +27,9 @@ __all__ = [
     "LlmAttributeExtractor",
     "RegexAttributeExtractor",
     "build_attribute_extractor",
+    "build_extraction_prompt",
+    "extraction_response_text",
+    "parse_extraction_response",
 ]
 
 
@@ -104,7 +107,7 @@ class LlmAttributeExtractor(AttributeExtractor):
             response = gms.generate_content(
                 api_key=api_key,
                 model=self._config["model_id"] or "",
-                prompt=_extraction_prompt(product_name),
+                prompt=build_extraction_prompt(product_name),
                 timeout=self._config["timeout_seconds"],
                 max_output_tokens=self._config["max_output_tokens"],
                 use_search=False,
@@ -114,7 +117,7 @@ class LlmAttributeExtractor(AttributeExtractor):
                 product_name=product_name, brand_name=brand_name, brand_alias_map=brand_alias_map
             )
 
-        parsed = _parse_response(response)
+        parsed = parse_extraction_response(response)
         if parsed is None:
             return self._fallback.extract(
                 product_name=product_name, brand_name=brand_name, brand_alias_map=brand_alias_map
@@ -138,7 +141,7 @@ class LlmAttributeExtractor(AttributeExtractor):
         return ExtractedAttributes(tokens=sorted(set(tokens)), brand_id=resolved_brand)
 
 
-# 프롬프트 안 예시(few-shot) — comps.py::_comps_prompt()와 같은 이유(quality_vlm/
+# 프롬프트 안 예시(few-shot) — comps.py::build_comps_prompt()와 같은 이유(quality_vlm/
 # prompts.py CH019 실측)로 넣는다. 한글/영어가 섞인 상품명 둘 다 예시로 보여서, "핵심
 # 키워드"의 기준(모델/디자인 식별자만, 색상·사이즈·컨디션은 전부 제외)을 지시문 서술보다
 # 훨씬 명확하게 전달한다 — 지시문만으로는 색상("그레이")이나 사이즈가 keywords에 섞여
@@ -155,7 +158,8 @@ _EXTRACTION_FEW_SHOT: tuple[tuple[str, str], ...] = (
 )
 
 
-def _extraction_prompt(product_name: str) -> str:
+def build_extraction_prompt(product_name: str) -> str:
+    """상품명 → 속성 추출 프롬프트. `LlmAttributeExtractor`가 쓰는 것 그대로(공개)."""
     examples = "\n".join(
         f"상품명: '{name}'\n답변: {answer}" for name, answer in _EXTRACTION_FEW_SHOT
     )
@@ -172,13 +176,23 @@ def _extraction_prompt(product_name: str) -> str:
     )
 
 
-def _parse_response(response: dict) -> dict | None:
-    """관대한 JSON 객체 추출 — `comps.py`의 배열 파싱과 같은 철학, 객체 버전."""
+def extraction_response_text(response: dict) -> str:
+    """Gemini 응답에서 첫 후보의 텍스트만 이어 붙인다. 후보가 없으면 빈 문자열."""
     candidates = response.get("candidates") or []
     if not candidates:
-        return None
+        return ""
     parts = candidates[0].get("content", {}).get("parts", [])
-    text = "".join(p.get("text", "") for p in parts)
+    return "".join(p.get("text", "") for p in parts)
+
+
+def parse_extraction_response(response: dict) -> dict | None:
+    """관대한 JSON 객체 추출 — `comps.py`의 배열 파싱과 같은 철학, 객체 버전.
+
+    `LlmAttributeExtractor`가 쓰는 파서 그대로다(공개) — `scripts/capture_gms_data.py`가 재사용한다.
+    """
+    text = extraction_response_text(response)
+    if not text:
+        return None
     start = text.find("{")
     end = text.rfind("}")
     if start == -1 or end <= start:
