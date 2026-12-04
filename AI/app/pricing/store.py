@@ -71,8 +71,13 @@ def init_schema() -> None:
         Base.metadata.create_all(conn)
 
 
-def save_observations(query: str, source: str, items: list[CompItem]) -> int:
-    """검색 결과 매물들을 적재하고 저장한 건수를 돌려준다. 빈 목록이면 아무 것도 안 한다."""
+def save_observations(
+    query: str, source: str, items: list[CompItem], *, fetched_at: datetime | None = None
+) -> int:
+    """검색 결과 매물들을 적재하고 저장한 건수를 돌려준다. 빈 목록이면 아무 것도 안 한다.
+
+    `fetched_at`을 주면 그 시각으로 적재한다(과거에 받아 둔 응답 백필용). 생략하면 DB 기본값(now).
+    """
     if not items:
         return 0
     with Session(get_vector_engine()) as session:
@@ -85,6 +90,7 @@ def save_observations(query: str, source: str, items: list[CompItem]) -> int:
                 url=item.url[:500],
                 listed_at=item.listed_at[:32],
                 is_used=item.is_used,
+                **({} if fetched_at is None else {"fetched_at": fetched_at}),
             )
             for item in items
         ]
