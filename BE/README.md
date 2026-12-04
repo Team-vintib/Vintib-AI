@@ -133,10 +133,10 @@ BE/
 │   │   ├── entity/
 │   │   ├── repository/
 │   │   └── dto/
-│   ├── home/                    # 홈/팔로잉 콘텐츠 조회 (HOME) — 정윤
-│   │   ├── controller/
-│   │   ├── service/             # HomeService·FollowingService(전 섹션 실데이터), LiveCardAssembler·ProductCardAssembler(카드 조립 공유)
-│   │   ├── repository/          # HomeProductQueryRepository — 홈 전용 읽기 전용 상품 질의
+│   ├── home/                    # 홈/팔로잉 콘텐츠 조회 (HOME), 홈 개인화 추천 조회 (REC-001) — 정윤
+│   │   ├── controller/          # HomeController, FollowingController, HomeRecommendationController
+│   │   ├── service/             # HomeService·FollowingService(전 섹션 실데이터), HomeRecommendationService(개인화 캐시 → 관심사 → 인기 → 최신, AI 미호출), LiveCardAssembler·ProductCardAssembler(카드 조립 공유), CategoryTree(하위 카테고리 펼치기)
+│   │   ├── repository/          # HomeProductQueryRepository — 홈 전용 읽기 전용 상품 질의(추천 폴백·찜 포함)
 │   │   └── dto/response/        # 카드 DTO(HOME-001 소유. HOME-002·SEARCH가 재사용)
 │   ├── search/                  # 상품·라이브·회원 통합 검색 (SEARCH) — 정윤
 │   │   ├── controller/
@@ -243,7 +243,7 @@ BE/
 - Access Token: 15분, Refresh Token: 14일(둘 다 서명 검증 + Refresh는 Redis 저장값과 대조)
 - 토큰 재발급: `POST /api/auth/reissue` (바디에 refreshToken)
 - 로그아웃: `POST /api/auth/logout` — Redis에 저장된 Refresh Token만 삭제(Access Token은 자연 만료까지 유효)
-- `/api/auth/signup`, `/api/auth/signin`, `/api/auth/reissue`, `/api/auth/email/**`, `/api/health`, `/api/home`, `/actuator/**`, swagger 경로는 인증 없이 접근 가능. 그 외 모든 API는 인증 필요. (`/api/home/following`은 정확 일치가 아니라 인증 필요)
+- `/api/auth/signup`, `/api/auth/signin`, `/api/auth/reissue`, `/api/auth/email/**`, `/api/health`, `/api/home`, `/actuator/**`, swagger 경로는 인증 없이 접근 가능. 그 외 모든 API는 인증 필요. (`/api/home/following`·`/api/home/recommendations`는 정확 일치가 아니라 인증 필요)
 - `GET /api/users/{userId}/followers`, `GET /api/users/{userId}/followings`(팔로워/팔로잉 목록, 공개 프로필)도 인증 없이 접근 가능하다. 같은 경로의 `POST`/`DELETE`(팔로우/해제)는 인증 필요.
 
 ## 공통 응답 규격

@@ -1,6 +1,6 @@
 # CH004 회원 홈 개인화 추천 — 야간 배치·캐시·홈 서빙·임베딩 삭제 호출 (REC-001)
 
-> 상태: **승인 (2026-12-04) — 1단계 구현 완료(PR 전)**
+> 상태: **승인 (2026-12-04) — 1단계 병합(#9), 2단계 구현 완료(PR 전)**
 > 에픽 `[REC] 추천`(`S15P11A108-206`). Jira 작업은 승인 후 단계별로 만든다.
 > 근거 명세: `docs/requests/BE/047-personalized-recommendation.md`(구현 수준), `docs/requests/BE/049-quality-inspection-recovery.md` 5번.
 > AI 쪽 설계: `docs/plans/AI/CH035-personalized-rec-clip.md`, `docs/plans/AI/CH038-rec-eval-cleanup.md`.
@@ -87,11 +87,13 @@
 - [x] `/verify`
 
 ### 2단계
-- [ ] 카테고리 하위 id 계산 공용화(`HomeService`와 공유)
-- [ ] 인기 상품 쿼리
-- [ ] `HomeRecommendationController`·`Service`, 응답 DTO, Swagger
-- [ ] 047 4절의 서빙 테스트 4종 + `@WebMvcTest`(401, 400, 응답 형태)
-- [ ] `/verify`, 047 삭제
+- [x] Jira 작업 생성 — `S15P11A108-610`
+- [x] 카테고리 하위 id 계산 공용화(`HomeService`와 공유) — `home/service/CategoryTree`
+- [x] 인기 상품 쿼리
+- [x] `HomeRecommendationController`·`Service`, 응답 DTO, Swagger
+- [x] 047 4절의 서빙 테스트 4종 + 컨트롤러 테스트(401, 400, 응답 형태)
+- [x] `/verify`
+- [ ] 047 삭제 — 이 브랜치(develop-BE)에 없는 문서라 main 배포·SYNC 뒤 정리한다. 1·2단계 반영은 끝났다
 
 ### 3단계
 - [ ] 상품 삭제 이벤트 + 커밋 후 훅 + `AiClient.deleteProductEmbedding` + 테스트(커밋 후 호출, 예외 삼킴)
@@ -138,4 +140,18 @@
    스크립트를 돌렸다. CI의 `minio/minio:RELEASE.2025-09-07T16-13-09Z`는 Docker Hub에서 더 이상 받을 수 없어
    (pull access denied) 같은 MinIO 서버의 `cgr.dev/chainguard/minio`로 대신했다. **GitLab 러너에 캐시가 없으면
    CI `be-test`도 같은 이유로 실패할 수 있다** — CI 설정 변경은 이 계획 범위 밖이라 기록만 한다.
+
+### 2단계 (2026-12-04)
+
+1. **컨트롤러 테스트는 `@WebMvcTest`가 아니라 `@SpringBootTest` + `webAppContextSetup`**이다. Spring Boot 4 모듈러
+   테스트에서 `@AutoConfigureMockMvc` 계열을 쓸 수 없어 다른 홈 컨트롤러 테스트와 같은 방식으로 실제 시큐리티
+   필터 체인을 끼웠다.
+2. **온보딩 미완료 회원은 403**(`OnboardingRequiredFilter` 화이트리스트 밖)이다. `/api/home/following`과 같다.
+3. **폴백 후보 수.** 단계마다 `size × 5`건을 읽어 본인·찜·판매자 상한으로 거른다. 노출 상품이 그보다 적거나 한
+   판매자에게 몰려 있으면 `size`보다 적게 나갈 수 있다(빈 목록은 노출 상품이 하나도 없을 때뿐).
+4. **관심 브랜드 일치**는 JPQL `lower(p.brand) in :lowerBrandNames`로 했다(상품 브랜드는 자유 입력 문자열).
+   인기·브랜드 질의는 `HomeProductQueryRepositoryTest`(실제 DB)로 정렬·삭제 제외·대소문자 무시를 확인했다.
+5. **카드 조립의 찜 여부는 상품마다 질의한다**(`ProductCardAssembler.wishedFor`, 기존 동작). 추천은 최대 20건이라
+   그대로 두었다.
+6. `docs/APIs.md` 홈 표에 `/home/recommendations`(REC-001)를 추가했다.
 

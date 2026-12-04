@@ -215,3 +215,6 @@
 | :--- | :--- | :--- | :---: | :--- | :---: |
 | 홈 콘텐츠 조회 | GET | `/home` |  | HOME-001 | ✓ |
 | 팔로잉 콘텐츠 조회 | GET | `/home/following` | ✓ | HOME-002 | ✓ |
+| 홈 개인화 추천 조회 | GET | `/home/recommendations` | ✓ | REC-001 | ✓ |
+
+> 홈 개인화 추천은 `size`(기본 8, 1~20)건의 `{product, reason}`을 준다. `product`는 홈 상품 카드와 같은 형태이고, `reason.type`은 `BID`/`PURCHASE`/`TRYON`/`WISH`(개인화, 앵커 상품 id·이름 포함) 또는 폴백 `INTEREST`/`POPULAR`/`LATEST`다. AI를 실시간으로 부르지 않는다(야간 배치 캐시).
