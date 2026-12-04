@@ -25,6 +25,11 @@
     python scripts/capture_gms_data.py --execute --max-calls 20     # 소량 실행
     python scripts/capture_gms_data.py --phase A,B --execute --max-calls 200
 
+서버(DB·BE)가 내려가 있을 때 — BE 시드 SQL을 입력 파일로 바꿔서 쓴다(GMS·네트워크 없이 변환):
+    python scripts/export_seed_capture_inputs.py
+    python scripts/capture_gms_data.py --products-file data/gms_capture/inputs/products.jsonl --brands-file data/gms_capture/inputs/brands.jsonl
+    (둘 중 하나만 줘도 된다 — 안 준 쪽은 DB/BE에서 읽는다)
+
 출력(`--out-dir`, 기본 `AI/data/gms_capture/`, 커밋하지 않는다):
     comps_raw.jsonl   — A·C 호출마다 쿼리·출처·시각·모델·HTTP 상태·원본 응답 JSON 전체
     attr_labels.jsonl — B·D 호출마다 이름·출처·시각·모델·응답 텍스트·파싱한 브랜드/키워드
@@ -40,7 +45,6 @@ import json
 import os
 import sys
 import time
-from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -81,6 +85,10 @@ class CorpusRow:
     title: str
     brand_id: int | None
     category_id: int | None = None
+    # 파일 입력(시드 변환)용 — DB 경로에서는 비어 있다.
+    brand_name: str | None = None
+    category: GarmentCategory | None = None
+    origin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -155,6 +163,61 @@ def load_brand_names() -> dict[int, str]:
     return names
 
 
+def load_corpus_file(path: Path) -> list[CorpusRow]:
+    """`export_seed_capture_inputs.py`가 만든 products.jsonl을 읽는다(DB 대신). 형식이 틀리면 ValueError."""
+    rows: list[CorpusRow] = []
+    for number, record in enumerate(read_jsonl(path), start=1):
+        title = record.get("title")
+        if not isinstance(title, str) or not isinstance(record.get("product_id"), int):
+            raise ValueError(f"{path}: {number}번째 줄에 product_id(정수)·title(문자열)이 필요하다")
+        category_value = record.get("category")
+        try:
+            category = GarmentCategory(category_value) if category_value else None
+        except ValueError:
+            raise ValueError(
+                f"{path}: {number}번째 줄의 category {category_value!r}는 6종이 아니다"
+            )
+        brand = record.get("brand")
+        origin = record.get("origin")
+        rows.append(
+            CorpusRow(
+                product_id=record["product_id"],
+                title=title,
+                brand_id=None,
+                brand_name=brand if isinstance(brand, str) and brand.strip() else None,
+                category=category,
+                origin=origin if isinstance(origin, str) and origin else None,
+            )
+        )
+    if not rows:
+        raise ValueError(f"{path}: 읽을 상품이 없다(파일이 비었거나 형식이 다르다)")
+    return rows
+
+
+def load_brands_file(path: Path) -> tuple[dict[int, str], dict[int, tuple[str, ...]]]:
+    """brands.jsonl → (`{brand_id: 표시·쿼리용 이름}`, `{brand_id: (이름, 영문명)}`). 이름은 한글 우선."""
+    names: dict[int, str] = {}
+    aliases: dict[int, tuple[str, ...]] = {}
+    for number, record in enumerate(read_jsonl(path), start=1):
+        brand_id = record.get("brand_id")
+        if not isinstance(brand_id, int):
+            raise ValueError(f"{path}: {number}번째 줄에 brand_id(정수)가 필요하다")
+        name = str(record.get("name") or "").strip()
+        name_en = str(record.get("name_en") or "").strip()
+        display = name or name_en
+        if not display:
+            continue
+        names[brand_id] = display
+        aliases[brand_id] = tuple(dict.fromkeys(n for n in (name, name_en) if n))
+    if not names:
+        raise ValueError(f"{path}: 읽을 브랜드가 없다(파일이 비었거나 형식이 다르다)")
+    return names, aliases
+
+
+def _origin(row: CorpusRow) -> str:
+    return row.origin or f"product:{row.product_id}"
+
+
 def category_for_be_id(category_id: int | None) -> GarmentCategory | None:
     """BE `category_id` → 6종 카테고리. **코드에 이 매핑이 없다**(`docs/category-taxonomy.md`의
     소분류 24~126은 있으나 6종과의 대응표가 없음) — 임의로 만들지 않고 None(카테고리 없이 쿼리
@@ -169,12 +232,15 @@ def build_phase_a(rows: Iterable[CorpusRow], brand_names: dict[int, str]) -> lis
         title = normalize_name(row.title)
         if not title:
             continue
-        brand = brand_names.get(row.brand_id) if row.brand_id is not None else None
-        query = comps.build_query(title, brand, category_for_be_id(row.category_id))
+        brand = row.brand_name or (
+            brand_names.get(row.brand_id) if row.brand_id is not None else None
+        )
+        category = row.category or category_for_be_id(row.category_id)
+        query = comps.build_query(title, brand, category)
         if query in seen:
             continue
         seen.add(query)
-        tasks.append(Task("A", query, f"product:{row.product_id}"))
+        tasks.append(Task("A", query, _origin(row)))
     return tasks
 
 
@@ -186,14 +252,38 @@ def build_phase_b(rows: Iterable[CorpusRow]) -> list[Task]:
         if not name or name in seen:
             continue
         seen.add(name)
-        tasks.append(Task("B", name, f"product:{row.product_id}"))
+        tasks.append(Task("B", name, _origin(row)))
     return tasks
 
 
-def build_phase_c(rows: Iterable[CorpusRow], brand_names: dict[int, str]) -> list[Task]:
+def _brand_counts(
+    rows: list[CorpusRow],
+    brand_names: dict[int, str],
+    brand_aliases: dict[int, tuple[str, ...]] | None,
+) -> dict[int, int]:
+    """브랜드별 상품 수: brand_id가 같은 행 + 제목(casefold)에 이름·영문명이 들어간 행.
+    한 행은 브랜드당 최대 1번만 센다."""
+    aliases = brand_aliases or {}
+    titles = [row.title.casefold() for row in rows]
+    counts: dict[int, int] = {}
+    for brand_id, name in brand_names.items():
+        needles = [n.casefold() for n in (aliases.get(brand_id) or (name,)) if n.strip()]
+        counts[brand_id] = sum(
+            1
+            for row, title in zip(rows, titles, strict=True)
+            if row.brand_id == brand_id or any(needle in title for needle in needles)
+        )
+    return counts
+
+
+def build_phase_c(
+    rows: Iterable[CorpusRow],
+    brand_names: dict[int, str],
+    brand_aliases: dict[int, tuple[str, ...]] | None = None,
+) -> list[Task]:
     """브랜드 × 6종. 등록 상품이 많은 브랜드부터(동수면 brand_id 순) — 상한에 걸려도 값어치 큰
-    칸이 먼저 채워진다."""
-    counts = Counter(row.brand_id for row in rows if row.brand_id is not None)
+    칸이 먼저 채워진다. 상품 수는 brand_id 일치 + 제목에 이름·영문명이 들어간 행(행당 1회)."""
+    counts = _brand_counts(list(rows), brand_names, brand_aliases)
     ordered = sorted(brand_names, key=lambda brand_id: (-counts.get(brand_id, 0), brand_id))
     tasks: list[Task] = []
     seen: set[str] = set()
@@ -282,6 +372,7 @@ def build_tasks(
     brand_names: dict[int, str],
     out_dir: Path,
     captured: Captured,
+    brand_aliases: dict[int, tuple[str, ...]] | None = None,
 ) -> dict[str, list[Task]]:
     """선택한 묶음의 **아직 안 받은** 호출 목록. D는 파일에 이미 있는 응답 기준이다."""
     tasks: dict[str, list[Task]] = {}
@@ -291,7 +382,7 @@ def build_tasks(
         elif phase == "B":
             built = build_phase_b(rows)
         elif phase == "C":
-            built = build_phase_c(rows, brand_names)
+            built = build_phase_c(rows, brand_names, brand_aliases)
         else:
             built = build_phase_d(out_dir, captured.names | _phase_b_names(phases, rows))
         done = captured.queries if phase in SEARCH_PHASES else captured.names
@@ -300,7 +391,11 @@ def build_tasks(
 
 
 def _input_counts(
-    phases: list[str], rows: list[CorpusRow], brand_names: dict[int, str], out_dir: Path
+    phases: list[str],
+    rows: list[CorpusRow],
+    brand_names: dict[int, str],
+    out_dir: Path,
+    brand_aliases: dict[int, tuple[str, ...]] | None = None,
 ) -> dict[str, int]:
     """묶음별 전체 입력 수(이미 받은 것 포함)."""
     counts: dict[str, int] = {}
@@ -310,7 +405,7 @@ def _input_counts(
         elif phase == "B":
             counts[phase] = len(build_phase_b(rows))
         elif phase == "C":
-            counts[phase] = len(build_phase_c(rows, brand_names))
+            counts[phase] = len(build_phase_c(rows, brand_names, brand_aliases))
         else:
             counts[phase] = len(build_phase_d(out_dir, _phase_b_names(phases, rows)))
     return counts
@@ -323,12 +418,14 @@ def format_plan(
     tasks: dict[str, list[Task]],
     captured_counts: dict[str, int],
     out_dir: Path,
+    source: str | None = None,
 ) -> str:
     comps_model = registry.comps_config(_COMPS_BACKEND)["model_id"]
     attr_model = registry.attribute_extractor_config(_ATTR_BACKEND)["model_id"]
     lines = [
         "[GMS 데이터 수집 계획]",
         f"출력 폴더: {out_dir}",
+        f"입력: {source or '상품 DB / 브랜드 BE'}",
         f"모델: 시세 검색(A·C) {comps_model} / 속성 추출(B·D) {attr_model}",
         "",
         "묶음  입력   이미 받음  이번 호출  종류",
@@ -530,6 +627,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-calls", type=int, default=None, help="전 묶음 합산 호출 상한")
     parser.add_argument("--sleep", type=float, default=1.0, help="호출 사이 대기(초), 기본 1.0")
     parser.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="출력 폴더")
+    parser.add_argument(
+        "--products-file",
+        default=None,
+        help="상품 JSONL(export_seed_capture_inputs.py 출력). 주면 DB 대신 이 파일을 읽는다",
+    )
+    parser.add_argument(
+        "--brands-file",
+        default=None,
+        help="브랜드 JSONL(export_seed_capture_inputs.py 출력). 주면 BE 대신 이 파일을 읽는다",
+    )
     return parser
 
 
@@ -560,14 +667,44 @@ def main(
         if not api_key:
             parser.error("GMS_API_KEY가 비어 있다(환경변수 또는 AI/.env) — 실행할 수 없다")
 
-    rows = corpus_loader() if {"A", "B", "C"} & set(phases) else []
-    brand_names = brand_loader() if {"A", "C"} & set(phases) else {}
+    for option, value in (
+        ("--products-file", args.products_file),
+        ("--brands-file", args.brands_file),
+    ):
+        if value is not None and not Path(value).is_file():
+            parser.error(f"{option} 파일을 찾을 수 없다: {value}")
+
+    rows: list[CorpusRow] = []
+    brand_names: dict[int, str] = {}
+    brand_aliases: dict[int, tuple[str, ...]] | None = None
+    try:
+        if {"A", "B", "C"} & set(phases):
+            if args.products_file:
+                rows = load_corpus_file(Path(args.products_file))
+            else:
+                rows = corpus_loader()
+        if {"A", "C"} & set(phases):
+            if args.brands_file:
+                brand_names, brand_aliases = load_brands_file(Path(args.brands_file))
+            else:
+                brand_names = brand_loader()
+    except ValueError as exc:
+        parser.error(str(exc))
+    source = (
+        f"상품 {'파일(' + args.products_file + ')' if args.products_file else 'DB'}"
+        f" / 브랜드 {'파일(' + args.brands_file + ')' if args.brands_file else 'BE'}"
+    )
 
     captured = load_captured(out_dir)
     tasks = build_tasks(
-        phases, rows=rows, brand_names=brand_names, out_dir=out_dir, captured=captured
+        phases,
+        rows=rows,
+        brand_names=brand_names,
+        out_dir=out_dir,
+        captured=captured,
+        brand_aliases=brand_aliases,
     )
-    inputs = _input_counts(phases, rows, brand_names, out_dir)
+    inputs = _input_counts(phases, rows, brand_names, out_dir, brand_aliases)
     captured_counts = {phase: inputs[phase] - len(tasks[phase]) for phase in phases}
 
     print(
@@ -577,6 +714,7 @@ def main(
             tasks=tasks,
             captured_counts=captured_counts,
             out_dir=out_dir,
+            source=source,
         )
     )
     if not args.execute:

@@ -264,3 +264,112 @@ def test_key_not_written_to_any_output(tmp_path, capsys):
         assert FAKE_KEY not in path.read_text(encoding="utf-8")
     captured = capsys.readouterr()
     assert FAKE_KEY not in captured.out + captured.err
+
+
+class TestFileInput:
+    """`--products-file`/`--brands-file`: DB·BE 로더를 절대 부르지 않는다."""
+
+    @staticmethod
+    def _write(tmp_path):
+        products = tmp_path / "products.jsonl"
+        brands = tmp_path / "brands.jsonl"
+        lines = [
+            {
+                "product_id": 1,
+                "origin": "seed_product:1",
+                "title": "Levi's 501 데님 자켓",
+                "brand": None,
+                "category": "OUTER_JACKET",
+            },
+            {
+                "product_id": 2,
+                "origin": "seed_product:2",
+                "title": "무지 티셔츠",
+                "brand": "Nike",
+                "category": None,
+            },
+            {
+                "product_id": 3,
+                "origin": "seed_product:3",
+                "title": "나이키 에어 후디",
+                "brand": None,
+                "category": "TOP_KNIT",
+            },
+        ]
+        products.write_text(
+            "\n".join(json.dumps(x, ensure_ascii=False) for x in lines), encoding="utf-8"
+        )
+        bl = [
+            {"brand_id": 1, "name": "프라다", "name_en": "Prada"},
+            {"brand_id": 2, "name": "리바이스", "name_en": "Levi's"},
+            {"brand_id": 3, "name": "나이키", "name_en": "Nike"},
+        ]
+        brands.write_text(
+            "\n".join(json.dumps(x, ensure_ascii=False) for x in bl), encoding="utf-8"
+        )
+        return products, brands
+
+    @staticmethod
+    def _boom(*_a, **_k):
+        raise AssertionError("파일 입력인데 DB/BE 로더를 불렀다")
+
+    def _run(self, tmp_path, *args):
+        products, brands = self._write(tmp_path)
+        return main(
+            [
+                "--out-dir",
+                str(tmp_path / "out"),
+                "--products-file",
+                str(products),
+                "--brands-file",
+                str(brands),
+                *args,
+            ],
+            generate=FakeGms(),
+            corpus_loader=self._boom,
+            brand_loader=self._boom,
+            api_key=FAKE_KEY,
+            sleep=lambda _s: None,
+        )
+
+    def test_never_calls_db_or_be_loaders_and_shows_source(self, tmp_path, capsys):
+        assert self._run(tmp_path, "--phase", "A,B,C") == 0
+        out = capsys.readouterr().out
+        assert "입력: 상품 파일(" in out and "브랜드 파일(" in out
+
+    def test_phase_a_queries_and_origins(self, tmp_path):
+        from app.pricing import comps
+        from app.quality.schemas import GarmentCategory
+
+        products, brands = self._write(tmp_path)
+        rows = capture.load_corpus_file(products)
+        names, _aliases = capture.load_brands_file(brands)
+        tasks = capture.build_phase_a(rows, names)
+        assert tasks[0].key == comps.build_query(
+            "Levi's 501 데님 자켓", None, GarmentCategory.outer_jacket
+        )
+        assert tasks[1].key == comps.build_query("무지 티셔츠", "Nike", None)
+        assert [t.origin for t in tasks] == ["seed_product:1", "seed_product:2", "seed_product:3"]
+        assert [t.origin for t in capture.build_phase_b(rows)] == [t.origin for t in tasks]
+
+    def test_phase_c_orders_by_title_mentions(self, tmp_path):
+        products, brands = self._write(tmp_path)
+        rows = capture.load_corpus_file(products)
+        names, aliases = capture.load_brands_file(brands)
+        tasks = capture.build_phase_c(rows, names, aliases)
+        # 나이키: 제목 1건(나이키 에어) + brand 필드는 무시 -> 1, 리바이스: 제목에 Levi's 1건, 프라다 0건
+        order = list(dict.fromkeys(t.origin.split("|")[0] for t in tasks))
+        assert order == ["grid:리바이스", "grid:나이키", "grid:프라다"]
+
+    def test_missing_file_is_parser_error(self, tmp_path):
+        with pytest.raises(SystemExit):
+            main(["--out-dir", str(tmp_path), "--products-file", str(tmp_path / "nope.jsonl")])
+
+    def test_one_file_only_uses_loader_for_other(self, tmp_path):
+        products, _ = self._write(tmp_path)
+        code = main(
+            ["--out-dir", str(tmp_path / "o"), "--products-file", str(products), "--phase", "A"],
+            corpus_loader=self._boom,
+            brand_loader=lambda: BRANDS,
+        )
+        assert code == 0
