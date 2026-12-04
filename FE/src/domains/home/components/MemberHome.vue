@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { useAuthStore } from '@/domains/auth/stores/authStore'
@@ -9,13 +9,19 @@ import HomeSearchPanel from '@/domains/home/components/HomeSearchPanel.vue'
 import HomeSection from '@/domains/home/components/HomeSection.vue'
 import LiveCard from '@/domains/home/components/LiveCard.vue'
 import ProductCard from '@/domains/home/components/ProductCard.vue'
+import {
+  RECOMMENDATION_EYEBROW,
+  RECOMMENDATION_VISIBLE_COUNT,
+} from '@/domains/home/constants/homeRecommendation'
+import { useHorizontalShelf } from '@/domains/home/composables/useHorizontalShelf'
+import { toRecommendationHeader } from '@/domains/home/utils/recommendationHeader'
 import type { HomePopularHostLive, HomeViewData } from '@/domains/home/types/homeView.types'
 import type { ProductCategoryTabSection } from '@/domains/product/types/productList.types'
 import { ROUTE_NAMES, ROUTE_PATHS } from '@/shared/constants/routes'
 
 const authStore = useAuthStore()
 
-defineProps<{
+const props = defineProps<{
   homeData: HomeViewData
   wishedProductIds: Set<number>
   productGradeLabels: Map<number, string>
@@ -26,6 +32,16 @@ defineProps<{
 const emit = defineEmits<{
   toggleWish: [productId: number]
 }>()
+
+const visibleRecommendations = computed(() =>
+  props.homeData.recommendedProducts.slice(0, RECOMMENDATION_VISIBLE_COUNT),
+)
+const recommendationHeader = computed(() => toRecommendationHeader(visibleRecommendations.value))
+const recommendShelfRef = ref<HTMLElement | null>(null)
+const { canScrollPrev, canScrollNext, scrollByPage, handleKeydown } = useHorizontalShelf(
+  recommendShelfRef,
+  visibleRecommendations,
+)
 
 const formatCompactNumber = (value: number) => {
   return new Intl.NumberFormat('ko-KR', {
@@ -133,23 +149,55 @@ const handleAvatarError = (event: Event) => {
     </HomeSection>
 
     <HomeSection
+      v-if="visibleRecommendations.length > 0"
       title-id="recommended-product-title"
-      eyebrow="Taste pick"
-      title="팔로우한 판매자의 상품"
-      :link-to="ROUTE_PATHS.PRODUCT_LIST"
-      :is-empty="homeData.recommendedProducts.length === 0"
-      empty-message="추천할 상품이 없습니다."
+      :eyebrow="RECOMMENDATION_EYEBROW"
+      :title="recommendationHeader.title"
+      :subtitle="recommendationHeader.subtitle"
     >
-      <div class="product-grid">
-        <ProductCard
-          v-for="product in homeData.recommendedProducts.slice(0, 8)"
-          :key="product.id"
-          :product="product"
-          :to="getProductPath(product.id)"
-          :grade-label="productGradeLabels.get(product.id)"
-          :is-wished="wishedProductIds.has(product.id)"
-          @toggle-wish="emit('toggleWish', $event)"
-        />
+      <template #actions>
+        <button
+          class="shelf-button"
+          type="button"
+          aria-label="이전 추천 상품"
+          aria-controls="recommended-product-shelf"
+          :disabled="!canScrollPrev"
+          @click="scrollByPage(-1)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+        </button>
+        <button
+          class="shelf-button"
+          type="button"
+          aria-label="다음 추천 상품"
+          aria-controls="recommended-product-shelf"
+          :disabled="!canScrollNext"
+          @click="scrollByPage(1)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+        </button>
+      </template>
+      <div
+        id="recommended-product-shelf"
+        ref="recommendShelfRef"
+        class="recommend-shelf"
+        tabindex="0"
+        role="region"
+        :aria-label="`${recommendationHeader.title} 상품 목록`"
+        @keydown="handleKeydown"
+      >
+        <ul class="recommend-shelf__list">
+          <li v-for="product in visibleRecommendations" :key="product.id">
+            <ProductCard
+              :product="product"
+              :caption="recommendationHeader.captions.get(product.id)"
+              :to="getProductPath(product.id)"
+              :grade-label="productGradeLabels.get(product.id)"
+              :is-wished="wishedProductIds.has(product.id)"
+              @toggle-wish="emit('toggleWish', $event)"
+            />
+          </li>
+        </ul>
       </div>
     </HomeSection>
 
@@ -203,6 +251,78 @@ const handleAvatarError = (event: Event) => {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-5);
+}
+
+.recommend-shelf {
+  overflow-x: auto;
+  padding-bottom: var(--space-2);
+  overscroll-behavior-x: contain;
+  scroll-behavior: smooth;
+  scroll-snap-type: x mandatory;
+}
+
+.recommend-shelf:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.recommend-shelf__list {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% - 4 * var(--space-5)) / 4.3);
+  gap: var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recommend-shelf__list > li {
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+.shelf-button {
+  display: grid;
+  place-items: center;
+  width: var(--button-height-small);
+  height: var(--button-height-small);
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-primary);
+  transition: border-color var(--transition-base);
+}
+
+.shelf-button svg {
+  width: var(--space-5);
+  height: var(--space-5);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+
+.shelf-button:hover:not(:disabled) {
+  border-color: var(--color-text-muted);
+}
+
+.shelf-button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.shelf-button:disabled {
+  border-color: var(--color-border);
+  color: var(--color-text-disabled);
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recommend-shelf {
+    scroll-behavior: auto;
+  }
 }
 
 // 낮고 컴팩트한 카드: 얇은 border만, 채워진 배경 박스는 두지 않는다.
@@ -301,6 +421,10 @@ const handleAvatarError = (event: Event) => {
   .product-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .recommend-shelf__list {
+    grid-auto-columns: calc((100% - var(--space-5)) / 2.3);
+  }
 }
 
 @media (max-width: 520px) {
@@ -309,6 +433,11 @@ const handleAvatarError = (event: Event) => {
   .schedule-grid,
   .product-grid {
     grid-template-columns: 1fr;
+    gap: var(--space-3);
+  }
+
+  .recommend-shelf__list {
+    grid-auto-columns: calc(100% / 1.2);
     gap: var(--space-3);
   }
 }
