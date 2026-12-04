@@ -1,6 +1,6 @@
 # CH004 회원 홈 개인화 추천 — 야간 배치·캐시·홈 서빙·임베딩 삭제 호출 (REC-001)
 
-> 상태: **승인 (2026-12-04) — 1단계 병합(#9), 2단계 구현 완료(PR 전)**
+> 상태: **승인 (2026-12-04) — 1단계 병합(#9), 2단계 병합(#11), 3단계 구현 완료(PR 전)**
 > 에픽 `[REC] 추천`(`S15P11A108-206`). Jira 작업은 승인 후 단계별로 만든다.
 > 근거 명세: `docs/requests/BE/047-personalized-recommendation.md`(구현 수준), `docs/requests/BE/049-quality-inspection-recovery.md` 5번.
 > AI 쪽 설계: `docs/plans/AI/CH035-personalized-rec-clip.md`, `docs/plans/AI/CH038-rec-eval-cleanup.md`.
@@ -96,8 +96,10 @@
 - [ ] 047 삭제 — 이 브랜치(develop-BE)에 없는 문서라 main 배포·SYNC 뒤 정리한다. 1·2단계 반영은 끝났다
 
 ### 3단계
-- [ ] 상품 삭제 이벤트 + 커밋 후 훅 + `AiClient.deleteProductEmbedding` + 테스트(커밋 후 호출, 예외 삼킴)
-- [ ] `/verify`, 049에서 5번 덜어내기
+- [x] Jira 작업 생성 — `S15P11A108-612`
+- [x] 상품 삭제 이벤트 + 커밋 후 훅 + `AiClient.deleteProductEmbedding` + 테스트(커밋 후 호출, 예외 삼킴)
+- [x] `/verify`
+- [ ] 049에서 5번 덜어내기 — 이 브랜치(develop-BE)에 없는 문서라 main 배포·SYNC 뒤 정리한다. 반영은 끝났다
 
 ## 확인이 필요한 미결정 사항
 
@@ -154,4 +156,16 @@
 5. **카드 조립의 찜 여부는 상품마다 질의한다**(`ProductCardAssembler.wishedFor`, 기존 동작). 추천은 최대 20건이라
    그대로 두었다.
 6. `docs/APIs.md` 홈 표에 `/home/recommendations`(REC-001)를 추가했다.
+
+### 3단계 (2026-12-04)
+
+1. **AI 삭제 엔드포인트는 develop-AI에만 있다**(`AI/app/recommend/personalize/router.py`, main에는 아직 없음). 049
+   5번 본문은 "AI 엔드포인트는 아직 없다"로 남아 있으나 AI 쪽은 이미 구현됐다. develop-AI → main 배포 전에 BE가
+   먼저 나가면 삭제 호출이 404로 실패해 warn 로그만 남는다. 상품 삭제는 막히지 않고, 삭제 상품은 다음 배치의
+   후보 동기화로 추천에서 빠진다.
+2. **이벤트는 `product/service/ProductDeletedEvent`**에 두고, 리스너는 `recommend/service/ProductEmbeddingCleanupHook`
+   이다. 상품 서비스는 `AiClient`를 모른다. `ProductCommandService` 생성자에 `ApplicationEventPublisher`가 늘어
+   `ProductCommandServiceTest`의 수동 생성도 고쳤다.
+3. **커밋 후 호출 테스트는 실제 트랜잭션으로 본다**(`ProductEmbeddingCleanupHookIntegrationTest`). 상품 삭제가
+   커밋되면 호출되고, 커밋 전·롤백 시에는 호출되지 않는다. `AiClient`는 `@MockitoBean`이다.
 
