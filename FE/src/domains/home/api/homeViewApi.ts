@@ -5,7 +5,6 @@ import type {
   HomeLiveCardItem,
   HomeProductCardItem,
   HomeProductSaleStatus,
-  HomeRecommendedProductItem,
   HomeViewData,
 } from '@/domains/home/types/homeView.types'
 import { http } from '@/shared/api/http'
@@ -91,7 +90,6 @@ interface GetHomeViewDataOptions {
 }
 
 const FALLBACK_SELLER_NAME = '판매자 정보 확인 중'
-const FOLLOWING_RECOMMENDATION_REASON = '팔로우한 판매자의 상품'
 const CATEGORY_SECTION_PRODUCT_LIMIT = 8
 const MIDDLE_CATEGORY_ORDER = [
   '아우터',
@@ -187,7 +185,6 @@ const toHomeViewData = (
   homeContent: HomeContentResponse,
   followingContent: FollowingContentResponse | null,
 ): HomeViewData => {
-  const followingProducts = followingContent?.empty ? [] : (followingContent?.products ?? [])
   const categoryProductSections = homeContent.categoryProductSections?.length
     ? toMiddleCategoryProductSections(homeContent.categoryProductSections)
     : []
@@ -203,10 +200,8 @@ const toHomeViewData = (
     directSaleProducts: homeContent.onSaleProducts.map(toHomeProductCardItem),
     upcomingAuctionProducts: homeContent.upcomingAuctionProducts.map(toHomeProductCardItem),
     followedSellers,
-    recommendedProducts:
-      followingProducts.length > 0
-        ? followingProducts.map(toHomeRecommendedProductItem)
-        : [],
+    // CH003 2단계에서 GET /home/recommendations 결과로 채운다. following 상품은 홈에서 내렸다(CH003 확정한 결정 1).
+    recommendedProducts: [],
     categoryProductSections,
   }
 }
@@ -319,13 +314,6 @@ const toCategorySectionId = (categoryName: string) =>
     .replace(/\s+/g, '-')
     .replace(/[^\w가-힣/-]/g, '')
     .toLowerCase()
-
-const toHomeRecommendedProductItem = (
-  product: HomeProductCardResponse,
-): HomeRecommendedProductItem => ({
-  ...toHomeProductCardItem(product),
-  recommendationReason: FOLLOWING_RECOMMENDATION_REASON,
-})
 
 const toHomeProductSaleStatus = (product: HomeProductCardResponse): HomeProductSaleStatus => {
   if (product.auctionScheduled || product.sellType === 'AUCTION_SCHEDULED') {

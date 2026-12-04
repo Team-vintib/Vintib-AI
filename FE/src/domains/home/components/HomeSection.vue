@@ -8,12 +8,14 @@ withDefaults(
     titleId: string
     eyebrow: string
     title: string
+    subtitle?: string
     linkLabel?: string
     linkTo?: RouteLocationRaw
     isEmpty?: boolean
     emptyMessage?: string
   }>(),
   {
+    subtitle: undefined,
     linkLabel: '전체보기',
     linkTo: undefined,
     isEmpty: false,
@@ -28,6 +30,10 @@ withDefaults(
       <div>
         <p class="home-section__eyebrow">{{ eyebrow }}</p>
         <h2 :id="titleId" class="home-section__title">{{ title }}</h2>
+        <p v-if="subtitle" class="home-section__subtitle">{{ subtitle }}</p>
+      </div>
+      <div v-if="$slots.actions" class="home-section__actions">
+        <slot name="actions" />
       </div>
       <RouterLink v-if="linkTo" class="home-section__link" :to="linkTo">
         {{ linkLabel }}
@@ -77,6 +83,19 @@ withDefaults(
   font-weight: var(--font-weight-semibold);
   letter-spacing: -0.03em;
   line-height: 1.05;
+}
+
+.home-section__subtitle {
+  margin-top: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-button-small);
+  line-height: var(--line-height-relaxed);
+}
+
+.home-section__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .home-section__link {
