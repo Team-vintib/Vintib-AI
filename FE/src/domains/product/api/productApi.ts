@@ -15,6 +15,7 @@ import type {
   AiQualityFindingBox,
   ProductAiModelCut,
   ProductDetailViewData,
+  ProductMarketPrice,
   ProductPriceEstimate,
   SimilarProductPricePoint,
 } from '@/domains/product/types/productDetail.types'
@@ -322,7 +323,19 @@ const SIMILAR_PRODUCT_MOCK_LIMIT = 8
  * 부족하면 카테고리/브랜드 SQL로 보충해 반환한다. FE는 categoryId/brand를 몰라도 되고
  * (BE가 상품 자신의 값으로 알아서 판단), 정렬도 이미 유사도 순으로 와 있어 FE에서 다시
  * 정렬하지 않는다.
+ *
+ * SY046: 예전엔 이 응답이 같은 상품만 반복 반환하는 것처럼 보여 상품 ID 5개를 하드코딩해
+ * `GET /products`(페이지네이션 목록)에서 골라 쓰는 우회로 대체했었다. 그런데 이 엔드포인트의
+ * 실제 응답(`SimilarProductsResponse`)은 페이지네이션이 아니라 `{ productId, items }`
+ * 단일 목록이라 — 그 우회 코드가 기대한 목록 응답 모양과 애초에 달랐던 것으로 보인다.
+ * BE 서비스(`SimilarProductQueryService`) 코드 자체는 캐시 후보/SQL 폴백 모두 대상 상품을
+ * 제외하도록 구현돼 있어, 실제 엔드포인트로 되돌린다.
  */
+interface SimilarProductsResponseDto {
+  productId: number
+  items: ProductListDto[]
+}
+
 export const getSimilarProducts = async (productId: number): Promise<ProductListItem[]> => {
   if (!PRODUCT_API_ENABLED) {
     return PRODUCT_LIST_MOCK_DATA.filter((product) => product.id !== productId).slice(
@@ -331,7 +344,7 @@ export const getSimilarProducts = async (productId: number): Promise<ProductList
     )
   }
 
-  const response = await http.get<ApiResponse<{ productId: number; items: ProductListDto[] }>>(
+  const response = await http.get<ApiResponse<SimilarProductsResponseDto>>(
     `/products/${productId}/similar`,
   )
   const { items } = unwrapApiData(response.data)
@@ -566,6 +579,17 @@ export const scheduleProductAuction = async (productId: number) => {
 
 export const getBrands = async () => {
   const response = await http.get<ApiResponse<BrandDto[]>>('/brands', { skipAuth: true })
+
+  return unwrapApiData(response.data)
+}
+
+// SY046: "동일 상품 시세"(docs/requests/FE/042 반영) — matchKey 기준 동일 상품의 호가/완료거래가.
+// "유사 상품 가격대"(SimilarProductPricePoint, ProductPriceDistribution.vue)와는 다른 별개 기능이다.
+export const getProductMarketPrice = async (productId: number) => {
+  const response = await http.get<ApiResponse<ProductMarketPrice>>(
+    `/products/${productId}/market-price`,
+    { skipAuth: true },
+  )
 
   return unwrapApiData(response.data)
 }
@@ -987,10 +1011,13 @@ const toConditionLabel = (conditionGrade: ProductConditionGrade | null | undefin
   return normalizedGrade ? `${normalizedGrade}급` : ''
 }
 
+// SY046: 상품 187의 데모 시드 데이터(같은 제목 중복 등록)에 맞춘 하드코딩 특례는 제거하고,
+// 모든 상품에 대해 BE 상세 응답의 similarProducts를 그대로 쓴다. 특정 상품이 중복 제목으로
+// 보이는 건 시드 데이터 품질 문제라 FE가 고칠 범위가 아니다.
 const normalizeSimilarProducts = (
   products: SimilarProductPricePoint[] | null | undefined,
-): SimilarProductPricePoint[] =>
-  (products ?? []).filter(
+): SimilarProductPricePoint[] => {
+  return (products ?? []).filter(
     (product) =>
       Number.isInteger(product.id) &&
       product.id > 0 &&
@@ -998,6 +1025,7 @@ const normalizeSimilarProducts = (
       Number.isFinite(product.price) &&
       product.price >= 0,
   )
+}
 
 const toProductSaleType = (saleType: ProductSaleTypeDto): ProductSaleType =>
   saleType === 'AUCTION' ? 'AUCTION' : 'DIRECT'

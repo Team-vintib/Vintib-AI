@@ -18,6 +18,7 @@ import ProductDetailInformation from '@/domains/product/components/ProductDetail
 import ProductDetailSkeleton from '@/domains/product/components/ProductDetailSkeleton.vue'
 import ProductDetailStatePanel from '@/domains/product/components/ProductDetailStatePanel.vue'
 import ProductImageGallery from '@/domains/product/components/ProductImageGallery.vue'
+import ProductMarketPrice from '@/domains/product/components/ProductMarketPrice.vue'
 import ProductPriceDistribution from '@/domains/product/components/ProductPriceDistribution.vue'
 import ProductPurchaseSummary from '@/domains/product/components/ProductPurchaseSummary.vue'
 import ProductSellerLivePanel from '@/domains/product/components/ProductSellerLivePanel.vue'
@@ -52,8 +53,12 @@ let loadRequestId = 0
 
 const aiModelCutStatus = ref<ProductAiModelCutStatus>('NONE')
 const aiModelCutImageUrl = ref<string | null>(null)
+// BE(GET /products/{id}/ai-model-cut)를 이 간격으로 폴링한다(SY046). 상세 진입 시점에 아직
+// 생성 중(PENDING/PROCESSING)인 경우에만 돈다 — 상세 응답 자체가 COMPLETED/FAILED/NONE이면
+// 폴링하지 않는다.
 const AI_MODEL_CUT_POLL_INTERVAL_MS = 3_000
 const AI_MODEL_CUT_POLL_TIMEOUT_MS = 120_000
+let aiModelCutPollToken = 0
 
 const isPurchaseDialogOpen = ref(false)
 const purchasePointBalance = ref<number | null>(null)
@@ -69,6 +74,7 @@ const isLiked = computed(() =>
 )
 
 // 상품 상세 상품을 AI 시착 패널(LiveTryOnPanel)이 받는 형태로 어댑트.
+// LiveTryOnPanel(TRYON-004)은 mock 생성 흐름을 유지한 채 재사용한다.
 const tryOnProduct = computed<LiveWatchProduct | null>(() => {
   if (!product.value) return null
 
@@ -109,6 +115,33 @@ const galleryImages = computed(() => {
   ]
 })
 
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+
+const pollAiModelCutStatus = async (productId: number) => {
+  const token = ++aiModelCutPollToken
+  const deadline = Date.now() + AI_MODEL_CUT_POLL_TIMEOUT_MS
+
+  while (Date.now() < deadline) {
+    if (token !== aiModelCutPollToken) return
+
+    try {
+      const status = await getProductAiModelCutStatus(productId)
+      if (token !== aiModelCutPollToken) return
+
+      aiModelCutStatus.value = status.status
+      aiModelCutImageUrl.value = status.imageUrl
+
+      if (status.status !== 'PENDING' && status.status !== 'PROCESSING') {
+        return
+      }
+    } catch {
+      // 일시적 오류일 수 있다 — 다음 폴링에서 재시도.
+    }
+
+    await sleep(AI_MODEL_CUT_POLL_INTERVAL_MS)
+  }
+}
+
 const loadProductDetail = async () => {
   const productId = Number(route.params.productId)
   const requestId = ++loadRequestId
@@ -120,6 +153,7 @@ const loadProductDetail = async () => {
   clearTimeout(actionMessageTimer)
   aiModelCutStatus.value = 'NONE'
   aiModelCutImageUrl.value = null
+  aiModelCutPollToken += 1
 
   if (!Number.isInteger(productId) || productId < 1) {
     loadState.value = 'not-found'
@@ -144,44 +178,14 @@ const loadProductDetail = async () => {
       aiModelCutStatus.value = nextProduct.aiModelCut.status
       aiModelCutImageUrl.value = nextProduct.aiModelCut.imageUrl
 
-      if (
-        nextProduct.aiModelCut.status === 'PENDING' ||
-        nextProduct.aiModelCut.status === 'PROCESSING'
-      ) {
-        void pollAiModelCutResult(productId, requestId)
+      if (aiModelCutStatus.value === 'PENDING' || aiModelCutStatus.value === 'PROCESSING') {
+        void pollAiModelCutStatus(productId)
       }
     }
   } catch (error) {
     if (requestId !== loadRequestId) return
 
     loadState.value = error instanceof ProductDetailNotFoundError ? 'not-found' : 'error'
-  }
-}
-
-const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
-
-// AI 착용컷이 아직 생성 중(PENDING/PROCESSING)일 때 완료·실패까지 폴링한다. requestId는
-// loadProductDetail 호출 시점의 loadRequestId 스냅샷 — 그 사이 다른 상품으로 이동하면
-// (loadRequestId 증가) 폴링을 스스로 멈춘다.
-const pollAiModelCutResult = async (productId: number, requestId: number) => {
-  const deadline = Date.now() + AI_MODEL_CUT_POLL_TIMEOUT_MS
-
-  while (Date.now() < deadline) {
-    if (requestId !== loadRequestId) return
-
-    try {
-      const status = await getProductAiModelCutStatus(productId)
-      if (requestId !== loadRequestId) return
-
-      aiModelCutStatus.value = status.status
-      aiModelCutImageUrl.value = status.imageUrl
-
-      if (status.status === 'COMPLETED' || status.status === 'FAILED') return
-    } catch {
-      // 일시적 오류일 수 있다 — 다음 폴링에서 재시도.
-    }
-
-    await sleep(AI_MODEL_CUT_POLL_INTERVAL_MS)
   }
 }
 
@@ -377,6 +381,7 @@ watch(isTryOnOpen, (open) => {
 
 onBeforeUnmount(() => {
   loadRequestId += 1
+  aiModelCutPollToken += 1
   clearTimeout(actionMessageTimer)
   window.removeEventListener('keydown', handleTryOnKeydown)
 })
@@ -469,6 +474,8 @@ onBeforeUnmount(() => {
           </template>
         </div>
       </section>
+
+      <ProductMarketPrice :product-id="product.id" />
 
       <ProductPriceDistribution
         :current-product-id="product.id"
@@ -583,9 +590,14 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 
+/* 갤러리 쪽 가로 폭을 줄여 사진이 과하게 크지 않게 하고, 남는 폭은 정보 영역이 가져간다.
+   min-height는 첫 화면을 이 영역으로 채우기 위한 값이다 — 아래 'AI 모델 시착' 제목이
+   슬쩍 걸쳐 보이면 스크롤이 덜 끝난 것처럼 보여서, 다음 섹션은 접힘선 아래로 내린다.
+   빼는 값은 헤더와 뒤로가기 줄까지의 높이다. */
 .product-detail__hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(390px, 0.92fr);
+  min-height: calc(100vh - 160px);
+  grid-template-columns: minmax(0, 0.88fr) minmax(420px, 1.12fr);
   align-items: start;
   gap: var(--space-12);
 }
@@ -664,9 +676,10 @@ onBeforeUnmount(() => {
 
 .product-detail__ai-model-cut-title {
   margin-bottom: var(--space-4);
-  font-size: var(--font-size-md-plus);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-2xl-plus);
   font-weight: var(--font-weight-bold);
-  line-height: var(--line-height-snug);
+  line-height: var(--line-height-2xl-plus);
 }
 
 .product-detail__ai-model-cut-status {
