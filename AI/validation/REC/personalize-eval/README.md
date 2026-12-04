@@ -11,6 +11,7 @@ CH035 개인화 추천의 랭킹 상수(유형 가중치·반감기·묶음 임�
 | `rec_eval_proxy_data.py` | 대리 데이터(DeepFashion In-shop) 임베딩·표본 npz 만들기(CH038 2.8) |
 | `rec_eval_metrics.py` | SimHit/CatHit/Hit/ILD/근접중복률/커버리지/τ (순수 numpy) |
 | `run_rec_eval.py` | 인메모리 최근접, 기준선, 200개 조합 스윕, 리포트 |
+| `rec_eval_score_dist.py` | 추천 목록 점수 분포, 코사인 하한별 지표(CH038 2.10) |
 | `test_rec_eval_metrics.py` | 지표·인메모리 최근접·페르소나 단위 테스트 |
 
 `artifacts/`(임베딩·신호·리포트)는 `.gitignore`로 제외한다. 과금 API는 쓰지 않는다.
@@ -40,3 +41,13 @@ python rec_eval_proxy_data.py sample --src artifacts/embeddings_deepfashion.npz 
     --out artifacts/embeddings_deepfashion_1000.npz --n 1000 --seed 0               # 풀 크기 민감도
 python run_rec_eval.py --embeddings artifacts/embeddings_deepfashion_1000.npz --out artifacts/s1000/
 ```
+
+### 코사인 하한이 어디서 걸리는지 보기 (CH038 2.10)
+
+하한은 스윕의 SimHit 규칙으로 판정하지 않고 여기서 본다. 현재 설정으로 하한 0.40~0.90마다 부족률·정밀도를 잰다.
+
+```bash
+python rec_eval_score_dist.py --embeddings artifacts/embeddings.npz --out artifacts/scoredist/
+```
+
+결과는 `rec_eval_score_dist.md`·`.csv`다. `run_rec_eval.py`와 이 스크립트의 페르소나 기본값은 3,000명이다.

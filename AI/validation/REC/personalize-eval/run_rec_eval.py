@@ -8,7 +8,7 @@ PoC 코드다(프로덕션 아님). 설계·채택 규칙: `docs/plans/AI/CH038-
 
 실행:
     python run_rec_eval.py --embeddings artifacts/embeddings.npz [--signals artifacts/signals.csv] \
-        --personas 300 --seeds 3 --out artifacts/
+        --personas 3000 --seeds 3 --out artifacts/
 """
 
 from __future__ import annotations
@@ -365,6 +365,9 @@ def judge(synthetic: Sequence[Row], real: Sequence[Row], real_members: int) -> V
     합성 SimHit@20이 현재보다 margin 이상 높고, ILD@20이 0.05 넘게 안 떨어지고, 부족률이 안 늘어야
     한다. margin은 2%p이되 현재 설정의 시드 간 표준편차가 2%p보다 크면 그 2배로 올린다. 실데이터가
     충분하면(회원 30명 이상) 실데이터 SimHit@20도 현재보다 낮지 않아야 한다.
+
+    실데이터 조건을 쓰지 않을 때는 반감기·유형 가중치가 현재값인 조합만 후보다. 합성 신호는 유형과
+    경과일이 취향과 무관해 두 상수의 차이가 노이즈이기 때문이다(계획 2.10 B-2).
     """
     at_k = [r for r in synthetic if r["config"] == "sweep" and r["k"] == REPORT_K]
     current = next((r for r in at_k if _is_current(r)), None)
@@ -388,7 +391,19 @@ def judge(synthetic: Sequence[Row], real: Sequence[Row], real_members: int) -> V
             f"실데이터 회원이 {real_members}명(<{MIN_REAL_MEMBERS})이라 결론에 쓰지 않는다."
         )
 
-    for row in at_k:
+    candidates = at_k
+    if not verdict.real_used:
+        candidates = [
+            r
+            for r in at_k
+            if r["half_life_days"] == current["half_life_days"]
+            and r["weights"] == current["weights"]
+        ]
+        verdict.notes.append(
+            f"합성만: 반감기·유형 가중치는 판정에서 제외했다(후보 {len(candidates) - 1}개 조합)."
+        )
+
+    for row in candidates:
         if row is current:
             continue
         if float(row["sim_hit"]) - float(current["sim_hit"]) < verdict.margin:
@@ -541,7 +556,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="개인화 추천 오프라인 평가")
     parser.add_argument("--embeddings", required=True, help="rec_eval_data.py export 결과(npz)")
     parser.add_argument("--signals", help="export_rec_signals.sql 결과(csv, 선택)")
-    parser.add_argument("--personas", type=int, default=300)
+    parser.add_argument("--personas", type=int, default=3000)
     parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--out", default="artifacts/")
     args = parser.parse_args(argv)

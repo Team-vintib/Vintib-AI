@@ -7,8 +7,11 @@ import pytest
 import rec_eval_data as data
 import rec_eval_metrics as metrics
 import rec_eval_proxy_data as proxy
+import rec_eval_score_dist as score_dist
+import run_rec_eval as harness
 from run_rec_eval import InMemoryIndex
 
+from app.recommend.personalize import profile
 from app.recommend.personalize.profile import Signal
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -203,3 +206,68 @@ def test_proxy_sample_rows_is_deterministic():
     assert np.array_equal(a, proxy.sample_rows(100, 10, seed=0))
     assert len(set(a.tolist())) == 10 and np.all(np.diff(a) > 0)
     assert np.array_equal(proxy.sample_rows(5, 10, seed=0), np.arange(5))
+
+
+# --- 하한별 지표·판정 후보 (CH038 2.10) -----------------------------------------
+
+
+def _floor_sample():
+    # 신호 1(0도) → 묶음 1개. 후보: 10도(코사인 0.985), 60도(0.5). 가린 상품은 5도.
+    catalog = _catalog([_angle(0), _angle(10), _angle(60), _angle(5)])
+    index = InMemoryIndex(catalog)
+    persona = data.Persona(
+        key="p", signals=[Signal(1, "BID", NOW - timedelta(days=1))], heldout_product_id=4
+    )
+    return catalog, score_dist.collect([persona], index, NOW)
+
+
+def test_floor_rows_counts_shortage_and_removed_precision():
+    catalog, samples = _floor_sample()
+    tau = float(
+        np.cos(np.deg2rad(20))
+    )  # 가린 상품(5도)과 20도 안: 상품 2만 해당(상품 4는 추천에 포함됨)
+    rows = score_dist.floor_rows(samples, 3, [0.45, 0.60], catalog, tau)
+    base, low, high = rows
+    assert base["floor"] == score_dist.NO_FLOOR
+    assert base["mean_len"] == 3 and base["shortage"] == 0.0
+    assert low["mean_len"] == 3 and np.isnan(low["removed_precision"])
+    # 하한 0.60: 60도 상품(코사인 0.5)만 빠진다. 빠진 상품은 가린 상품과 55도라 관련 없다.
+    assert high["mean_len"] == 2 and high["shortage"] == 1.0
+    assert high["removed_share"] == pytest.approx(1 / 3)
+    assert high["removed_precision"] == 0.0
+    assert high["precision"] == 1.0
+    assert score_dist.binding_floor(rows, 3) == 0.60
+    assert score_dist.useful_floors(rows, 3) == [0.60]
+
+
+def test_score_arrays_returns_item_scores_and_list_minimum():
+    _, samples = _floor_sample()
+    scores, minimums = score_dist.score_arrays(samples, 3)
+    assert len(scores) == 3 and len(minimums) == 1
+    assert minimums[0] == pytest.approx(0.5, abs=1e-6)
+
+
+def _sweep_row(half_life, weights, threshold, sim_hit):
+    return {
+        "config": "sweep",
+        "k": harness.REPORT_K,
+        "half_life_days": half_life,
+        "cluster_threshold": threshold,
+        "min_score": profile.MIN_SCORE,
+        "weights": weights,
+        "sim_hit": sim_hit,
+        "sim_hit_std": 0.0,
+        "ild": 0.2,
+        "shortage": 0.0,
+    }
+
+
+def test_judge_ignores_half_life_and_weights_without_real_data():
+    current = _sweep_row(
+        profile.HALF_LIFE_DAYS, "current", profile.CLUSTER_SIMILARITY_THRESHOLD, 0.50
+    )
+    other_half_life = _sweep_row(7.0, "current", profile.CLUSTER_SIMILARITY_THRESHOLD, 0.90)
+    other_weights = _sweep_row(profile.HALF_LIFE_DAYS, "equal", 0.60, 0.90)
+    other_threshold = _sweep_row(profile.HALF_LIFE_DAYS, "current", 0.60, 0.60)
+    verdict = harness.judge([current, other_half_life, other_weights, other_threshold], [], 0)
+    assert verdict.adopted == [other_threshold]
