@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withNoContent;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServiceUnavailable;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
@@ -99,6 +100,17 @@ class AiClientRecommendTest {
 
         assertThat(response.isNone()).isTrue();
         assertThat(response.items()).isEmpty();
+    }
+
+    @Test
+    void 임베딩_삭제는_DELETE로_부르고_204면_끝난다() {
+        server.expect(requestTo("http://ai.test/recommend/products/42/embedding"))
+                .andExpect(method(HttpMethod.DELETE))
+                .andRespond(withNoContent());
+
+        aiClient.deleteProductEmbedding(42L);
+
+        server.verify();
     }
 
     @Test
