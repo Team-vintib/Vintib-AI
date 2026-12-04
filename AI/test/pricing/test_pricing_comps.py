@@ -4,6 +4,8 @@
 (`AI/CLAUDE.md` 하드 룰: GMS 호출은 사람이 직접 실행한다).
 """
 
+import json
+
 import pytest
 
 from app.pricing.comps import (
@@ -19,6 +21,7 @@ from app.pricing.comps import (
     _salvage_json_objects,
     build_comps_source,
     build_query,
+    parse_comps_response,
 )
 from app.pricing.schemas import GarmentCategory, ReasonCode
 
@@ -460,6 +463,134 @@ def test_parse_salvages_items_when_response_is_truncated():
     assert result.truncated is True
     assert result.finish_reason == "MAX_TOKENS"
     assert result.notes  # 잘렸다는 사실을 밝힌다
+
+
+# --- 그라운딩 메타데이터 없는 응답의 URL 근거 인정 (CH041, 합성 픽스처만) ----------------
+# 실제 수집 원본(실상품명·실 URL)은 저장소에 넣지 않는다. 도메인만 실제이고 경로·토큰은 지어냈다.
+
+_REDIRECT_URL = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/FAKE-TOKEN-1"
+
+
+def _gemini_response(rows: list[dict], *, grounding: dict | None = None, finish="STOP") -> dict:
+    candidate = {"finishReason": finish, "content": {"parts": [{"text": json.dumps(rows)}]}}
+    if grounding is not None:
+        candidate["groundingMetadata"] = grounding
+    return {"candidates": [candidate]}
+
+
+def _row(url: str, price: int = 50_000, title: str = "테스트브랜드 니트") -> dict:
+    return {"title": title, "price": price, "url": url, "listed_at": "", "is_used": True}
+
+
+def test_parse_with_grounding_keeps_items_regardless_of_url():
+    """메타데이터가 있으면 지금 동작 그대로 — URL을 보지 않는다."""
+    response = _gemini_response(
+        [_row("https://example.com/anything"), _row("")],
+        grounding={"webSearchQueries": ["q"]},
+    )
+    result = LlmWebSearchCompsSource()._parse(response)
+    assert len(result.items) == 2
+    assert result.reason is None
+    assert result.notes == []
+    assert result.grounding_basis == "metadata"
+
+
+def test_parse_without_grounding_accepts_allowed_listing_url():
+    response = _gemini_response(
+        [
+            _row("https://fruitsfamily.com/product/test-1"),
+            _row("https://web.joongna.com/product/123", price=60_000),
+            _row("https://m.bunjang.co.kr/products/456", price=70_000),
+        ]
+    )
+    result = LlmWebSearchCompsSource()._parse(response)
+    assert [item.price for item in result.items] == [50_000, 60_000, 70_000]
+    assert result.reason is None
+    assert result.grounding_basis == "url"
+    assert result.notes == [
+        "검색 메타데이터가 없어 매물 URL을 근거로 3건을 인정했습니다(0건 제외)."
+    ]
+
+
+def test_parse_without_grounding_accepts_grounding_redirect_url():
+    result = LlmWebSearchCompsSource()._parse(_gemini_response([_row(_REDIRECT_URL)]))
+    assert len(result.items) == 1
+    assert result.grounding_basis == "url"
+
+
+def test_parse_without_grounding_rejects_disallowed_domain():
+    response = _gemini_response(
+        [
+            _row("https://example.com/product/1"),
+            _row("https://fruitsfamily.com.evil.test/product/1"),
+        ]
+    )
+    result = LlmWebSearchCompsSource()._parse(response)
+    assert result.items == []
+    assert result.reason == ReasonCode.no_search_performed
+    assert result.grounding_basis is None
+    assert "매물 URL도 확인할 수 없어" in result.notes[0]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://fruitsfamily.com",  # 사이트 루트
+        "https://fruitsfamily.com/brand/TestBrand",  # 브랜드 목록
+        "https://kream.co.kr/",
+        "https://web.joongna.com/product/abc",  # 숫자 ID가 아님
+        "http://fruitsfamily.com/product/test-1",  # https가 아님
+        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/",  # 토큰 없음
+        "https://vertexaisearch.cloud.google.com/other/FAKE",
+        "",
+    ],
+)
+def test_parse_without_grounding_rejects_untraceable_url(url):
+    """어느 매물인지 특정할 수 없는 URL은 가격 출처를 댈 수 없다."""
+    result = LlmWebSearchCompsSource()._parse(_gemini_response([_row(url)]))
+    assert result.items == []
+    assert result.reason == ReasonCode.no_search_performed
+
+
+def test_parse_without_grounding_keeps_first_of_duplicate_urls():
+    """가격이 다른 두 매물이 한 URL을 가리키면 적어도 하나는 근거가 없다."""
+    url = "https://fruitsfamily.com/product/test-1"
+    response = _gemini_response(
+        [_row(url), _row(url, price=99_000), _row("https://fruitsfamily.com/brand/TestBrand")]
+    )
+    result = LlmWebSearchCompsSource()._parse(response)
+    assert [item.price for item in result.items] == [50_000]
+    assert result.notes == [
+        "검색 메타데이터가 없어 매물 URL을 근거로 1건을 인정했습니다(2건 제외)."
+    ]
+
+
+def test_parse_without_grounding_empty_array_is_dropped():
+    result = LlmWebSearchCompsSource()._parse(_gemini_response([]))
+    assert result.items == []
+    assert result.reason == ReasonCode.no_search_performed
+    assert result.grounding_basis is None
+
+
+def test_parse_without_grounding_applies_max_comps_after_filtering():
+    response = _gemini_response(
+        [_row("https://example.com/x")]
+        + [_row(f"https://fruitsfamily.com/product/t{i}") for i in range(4)]
+    )
+    result = parse_comps_response(response, max_comps=2)
+    assert len(result.items) == 2
+    assert all("fruitsfamily.com" in item.url for item in result.items)
+
+
+def test_parse_without_grounding_salvages_truncated_response():
+    text = '[{"title": "a", "price": 1000, "url": "https://fruitsfamily.com/product/t1"}, {"ti'
+    response = {
+        "candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": text}]}}]
+    }
+    result = LlmWebSearchCompsSource()._parse(response)
+    assert [item.price for item in result.items] == [1000]
+    assert result.truncated is True
+    assert len(result.notes) == 2
 
 
 # --- internal_text 백엔드 (CH030, 텍스트 매칭) ---------------------------------
