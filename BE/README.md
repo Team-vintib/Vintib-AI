@@ -208,6 +208,10 @@ BE/
 │   │   ├── entity/               # RefundRequest, RefundReason, RefundStatus
 │   │   ├── repository/           # RefundRequestRepository
 │   │   └── dto/
+│   ├── recommend/                # 개인화 추천 야간 배치·캐시 (REC-001, CH004)
+│   │   ├── service/              # RecommendationNightlyJob(03:00 단일 cron: 후보 동기화 → 유사 상품 캐시 → 개인화 캐시), RecommendCandidateSyncService, PersonalizedRecommendationBatch·CacheService, RecommendSignalCollector(구매·입찰·시착·찜 신호)
+│   │   ├── entity/               # PersonalizedRecommendation(회원별 캐시), RecommendSignalType
+│   │   └── repository/           # PersonalizedRecommendationRepository, RecommendSignalQueryRepository — 네 도메인 신호 읽기 전용 질의
 │   └── global/                  # 도메인 무관 공통 — BE 2인 공유
 │       ├── client/              # AiClient(Spring → FastAPI), DeliveryTrackingClient(deliveryapi.co.kr 배송 조회 웹훅), TossPaymentsClient(결제위젯 승인), GoogleOAuthClient(구글 로그인)
 │       ├── config/              # SecurityConfig, JpaAuditingConfig, AiClientConfig, S3Config, WebSocketConfig, SchedulingConfig, DeliveryApiConfig, TossPaymentsConfig, GoogleOAuthConfig
