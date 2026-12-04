@@ -180,13 +180,20 @@ CREATE TABLE wish (
 
 -- AI 가상 시착 결과물. product_id 를 참조하므로 product 다음에 둔다.
 -- 다중 아이템 합성("빈티지 코디" 등)은 이번 범위 밖 — 상품 1개 기준 단일 합성 결과만 다룬다.
+-- 결과 이미지는 image_key(레거시 직접 저장) 또는 result_image_url(AI job 경로) 중 하나만 채워진다.
 CREATE TABLE tryon_result (
-    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    member_id  BIGINT       NOT NULL REFERENCES member (id),
-    product_id BIGINT       NOT NULL REFERENCES product (id),
-    image_key  VARCHAR(500) NOT NULL,
-    created_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    deleted_at TIMESTAMPTZ
+    id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    member_id        BIGINT       NOT NULL REFERENCES member (id),
+    product_id       BIGINT       NOT NULL REFERENCES product (id),
+    image_key        VARCHAR(500),
+    result_image_url VARCHAR(500),
+    job_id           VARCHAR(100),
+    status           VARCHAR(10)  NOT NULL,
+    fit_title        VARCHAR(100),
+    fit_description  VARCHAR(300),
+    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    deleted_at       TIMESTAMPTZ,
+    CONSTRAINT ck_tryon_result_status CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCESS', 'FAILED'))
 );
 
 CREATE INDEX ix_tryon_result_member ON tryon_result (member_id, created_at DESC) WHERE deleted_at IS NULL;
@@ -639,3 +646,23 @@ CREATE TABLE follow (
     CONSTRAINT ux_follow UNIQUE (follower_id, following_id),
     CONSTRAINT ck_follow_not_self CHECK (follower_id <> following_id)
 );
+
+-- =============================================================================
+-- 12. 추천 캐시 (REC-001, CH004)
+-- =============================================================================
+
+-- 회원별 개인화 추천. 야간 배치가 AI 결과로 회원 단위로 지우고 다시 채우며, 홈 추천은 이 테이블만
+-- 읽는다(홈 조회 경로는 AI를 부르지 않는다). 통째로 교체되는 캐시라 FK를 걸지 않는다 — 삭제된
+-- 상품은 서빙 시점에 거른다.
+CREATE TABLE personalized_recommendation (
+    id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    member_id         BIGINT           NOT NULL,
+    product_id        BIGINT           NOT NULL,
+    score             DOUBLE PRECISION NOT NULL,
+    rank              INTEGER          NOT NULL,
+    anchor_product_id BIGINT,
+    anchor_type       VARCHAR(16),
+    computed_at       TIMESTAMP        NOT NULL
+);
+
+CREATE INDEX idx_personalized_recommendation_member_rank ON personalized_recommendation (member_id, rank);
