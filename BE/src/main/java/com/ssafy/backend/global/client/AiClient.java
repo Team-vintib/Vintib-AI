@@ -6,6 +6,8 @@ import com.ssafy.backend.global.client.dto.ChatAnswer;
 import com.ssafy.backend.global.client.dto.ChatAnswerListResponse;
 import com.ssafy.backend.global.client.dto.ModerateChatRequest;
 import com.ssafy.backend.global.client.dto.ModerateChatResponse;
+import com.ssafy.backend.global.client.dto.PersonalizedLiveRecommendRequest;
+import com.ssafy.backend.global.client.dto.PersonalizedLiveRecommendResponse;
 import com.ssafy.backend.global.client.dto.PersonalizedRecommendRequest;
 import com.ssafy.backend.global.client.dto.PersonalizedRecommendResponse;
 import com.ssafy.backend.global.client.dto.PricingEstimateJobRequest;
@@ -212,6 +214,20 @@ public class AiClient {
                 .body(request)
                 .retrieve()
                 .body(PersonalizedRecommendResponse.class);
+    }
+
+    /**
+     * {@code POST /recommend/lives/personalized} — 회원 1명의 라이브 추천(CH005). 갱신 잡
+     * ({@code LiveRecommendationCacheService})에서만 부른다 — 홈 조회 경로는 캐시만 읽는다. 라이브는
+     * 1~200개, 라이브당 편성 상품은 1~100개여야 한다(벗어나면 AI가 422로 거절).
+     */
+    public PersonalizedLiveRecommendResponse getPersonalizedLiveRecommendations(
+            PersonalizedLiveRecommendRequest request) {
+        return aiRestClient.post()
+                .uri("/recommend/lives/personalized")
+                .body(request)
+                .retrieve()
+                .body(PersonalizedLiveRecommendResponse.class);
     }
 
     /**

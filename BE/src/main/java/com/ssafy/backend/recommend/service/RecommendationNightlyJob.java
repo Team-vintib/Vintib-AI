@@ -13,6 +13,8 @@ import org.springframework.stereotype.Component;
  *   <li>추천 후보 동기화 — 이게 먼저여야 뒤 두 단계가 AI에서 팔린 상품을 거른 결과를 받는다.</li>
  *   <li>유사 상품 캐시(CH034)</li>
  *   <li>개인화 추천 캐시</li>
+ *   <li>개인화 라이브 추천 캐시(CH005) — 앞 단계와 순서 관계가 없어 맨 뒤에 둔다. 낮에는
+ *       {@link LiveRecommendationRefreshScheduler}가 30분마다 따로 돌린다.</li>
  * </ol>
  *
  * <p>앞 단계가 실패해도 다음 단계는 돈다 — 후보 동기화가 실패하면 AI가 어제 후보로 계산할 뿐이고,
@@ -29,6 +31,7 @@ public class RecommendationNightlyJob {
     private final RecommendCandidateSyncService candidateSyncService;
     private final SimilarProductCacheScheduler similarProductCacheScheduler;
     private final PersonalizedRecommendationBatch personalizedRecommendationBatch;
+    private final LiveRecommendationBatch liveRecommendationBatch;
 
     /** 매일 새벽 3시 1회. */
     @Scheduled(cron = "0 0 3 * * *")
@@ -36,6 +39,7 @@ public class RecommendationNightlyJob {
         runStep("추천 후보 동기화", candidateSyncService::sync);
         runStep("유사 상품 캐시", similarProductCacheScheduler::refreshAll);
         runStep("개인화 추천 캐시", personalizedRecommendationBatch::refreshAll);
+        runStep("개인화 라이브 추천 캐시", liveRecommendationBatch::refreshAll);
     }
 
     private void runStep(String name, Runnable step) {
