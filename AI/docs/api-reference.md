@@ -39,6 +39,7 @@ BE는 `job_id`를 받으면 그걸로 `GET /ai/jobs/{job_id}`를 반복 호출(�
 | 추천 후보 동기화 | PUT | `/recommend/products/candidates` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
 | 개인화 추천 | POST | `/recommend/products/personalized` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
 | 임베딩 삭제 | DELETE | `/recommend/products/{product_id}/embedding` | 없음(내부망) | BE — 상품 삭제 커밋 후. 아래 "상품 추천" |
+| 개인화 라이브 추천 | POST | `/recommend/lives/personalized` | 없음(내부망) | BE 배치 — 아래 "상품 추천" |
 | 워커 poll | GET | `/ai/workers/poll?feature={feature}` | `X-API-Key` | 워커(로컬 노트북) |
 | 워커 결과 제출 | POST | `/ai/workers/result` | `X-API-Key` | 워커 |
 | 워커 이미지 업로드 | POST | `/ai/workers/upload-image?prefix={prefix}` | `X-API-Key` | 워커 |
@@ -216,6 +217,49 @@ BE 야간 배치가 불러 결과를 BE 캐시에 넣는다(`docs/plans/BE/CH004
 - 임베딩 행과 추천 후보 행(`product_recommend_candidate`)을 한 트랜잭션으로 지운다.
 - 지울 게 없어도 204다(멱등). 재시도해도 안전하다.
 - `product_id`가 0 이하이면 422, 벡터 DB 장애는 503이다.
+
+### `POST /recommend/lives/personalized` — 회원 1명의 라이브 추천
+
+회원의 행동 신호와 라이브 편성 상품의 임베딩을 비교해 라이브에 점수를 매긴다. 벡터 검색도 추천
+후보 테이블도 쓰지 않으므로 후보 동기화와 순서 관계가 없다.
+
+```jsonc
+// 요청
+{
+  "signals": [  // 0~100건. 상품 추천에 보내는 것과 같다
+    {"product_id": 101, "type": "WISH", "occurred_at": "2026-12-01T12:00:00+09:00"}
+  ],
+  "lives": [  // 1~200개. live_id가 겹치면 422
+    {"live_id": 7, "product_ids": [33, 34, 35]}  // 편성 상품 1~100개
+  ],
+  "k": 20  // 1~50, 기본 20
+}
+// 응답
+{
+  "strategy": "interaction",
+  "items": [
+    {"live_id": 7, "score": 0.91, "matched_product_id": 33,
+     "anchor_product_id": 101, "anchor_type": "WISH"}
+  ],
+  "signal_coverage": {"received": 12, "embedded": 9},
+  "lives_without_embedding": 2
+}
+```
+
+- 어떤 라이브를 보낼지(진행 중·예정), 방송 상태 재확인, 본인 방송 제외, 폴백은 BE 몫이다.
+- 편성 상품 점수는 회원의 관심사 묶음과의 코사인 중 가장 큰 값이다. 0.55 미만과 임베딩이 없는
+  상품은 건너뛴다.
+- 편성 상품이 회원의 `WISH`·`TRYON`·`BID` 신호 상품 **그 자체**면 임베딩이 없어도 1.0이다.
+  `PURCHASE`는 해당하지 않는다.
+- 라이브 점수는 편성 상품 점수 **상위 3개의 평균**이다(3개 미만이면 있는 만큼). 점수가 남은 편성
+  상품이 없는 라이브는 `items`에서 빠진다.
+- `items` 순서가 추천 순위다(점수 내림차순, 동점은 `live_id` 오름차순).
+- `matched_product_id`는 그 라이브에서 가장 잘 맞는 편성 상품, `anchor_*`는 그 상품과 가장 가까운
+  회원 신호다. 둘이 같으면 "찜한 상품이 나오는 방송", 다르면 "찜한 ○○와 비슷한 상품이 나오는 방송"이다.
+- 쓸 수 있는 신호가 없으면 `strategy: "none"`, `items: []`로 200이다. 이때
+  `lives_without_embedding`은 세지 않고 0이다.
+- `lives_without_embedding`은 편성 상품에 임베딩이 하나도 없는 라이브 수다.
+- 벡터 DB 장애만 503이다. 점수 규칙은 `app/recommend/personalize/profile.py`의 `score_lives` 참고.
 
 ## 참고 — 자체 API 문서(Swagger)는 지금 외부에 안 열려 있음
 

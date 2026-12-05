@@ -3,14 +3,17 @@
 BE 야간 배치가 회원 1명의 행동 신호를 실어 보내고, AI는 상품 id·점수·추천 근거(앵커)만
 돌려준다. 회원 식별자는 받지 않는다. 카드 메타(제목·썸네일·가격)는 BE가 채운다.
 
-설계: `docs/plans/AI/CH035-personalized-rec-clip.md`("AI API 계약")
+라이브 추천(`Live*`)은 같은 신호에 라이브별 편성 상품 id를 더해 받고, 라이브 id·점수·근거를 돌려준다.
+
+설계: `docs/plans/AI/CH035-personalized-rec-clip.md`("AI API 계약"),
+`docs/plans/AI/CH043-live-recommend.md`
 """
 
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Annotated
 
-from pydantic import BaseModel, Field, PositiveInt, field_validator
+from pydantic import BaseModel, Field, PositiveInt, field_validator, model_validator
 
 
 class SignalType(str, Enum):
@@ -66,6 +69,49 @@ class PersonalizedResponse(BaseModel):
     strategy: Strategy
     items: list[PersonalizedItem]
     signal_coverage: SignalCoverage
+
+
+class LiveLineup(BaseModel):
+    live_id: PositiveInt
+    product_ids: list[PositiveInt] = Field(
+        min_length=1, max_length=100, description="이 라이브의 편성 상품. 중복은 하나로 센다"
+    )
+
+
+class LivePersonalizedRequest(BaseModel):
+    signals: list[InteractionSignal] = Field(
+        default_factory=list, max_length=100, description="상품 추천에 보내는 것과 같은 행동 신호"
+    )
+    lives: list[LiveLineup] = Field(
+        min_length=1, max_length=200, description="점수를 매길 라이브(진행 중·예정)와 편성 상품"
+    )
+    k: int = Field(20, ge=1, le=50, description="반환할 최대 라이브 수")
+
+    @model_validator(mode="after")
+    def _unique_live_ids(self) -> "LivePersonalizedRequest":
+        ids = [live.live_id for live in self.lives]
+        if len(ids) != len(set(ids)):
+            raise ValueError("lives에 같은 live_id가 두 번 있다")
+        return self
+
+
+class LivePersonalizedItem(BaseModel):
+    live_id: int
+    score: float = Field(description="편성 상품 점수 상위 3개의 평균. 참고용 — 순위는 items 순서다")
+    matched_product_id: int = Field(description="이 라이브에서 가장 잘 맞는 편성 상품")
+    anchor_product_id: int = Field(
+        description="추천 근거가 된 신호 상품. matched_product_id와 같으면 그 상품 자체가 편성된 것이다"
+    )
+    anchor_type: SignalType
+
+
+class LivePersonalizedResponse(BaseModel):
+    strategy: Strategy
+    items: list[LivePersonalizedItem]
+    signal_coverage: SignalCoverage
+    lives_without_embedding: int = Field(
+        description="편성 상품에 임베딩이 하나도 없는 라이브 수. strategy가 none이면 세지 않고 0이다"
+    )
 
 
 class CandidateSyncRequest(BaseModel):
