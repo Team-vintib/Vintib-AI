@@ -152,7 +152,7 @@ body는 feature별로 자유 형식 dict다(게이트웨이 레벨에서는 검�
 `/recommend/*`는 Caddy 라우트가 없어 외부에 노출되지 않는다. job 큐를 거치지 않고 바로
 응답하며, BE 봉투 없이 그대로 내려간다. 이 경로들은 품질검수 때 쌓이는 의류 CLIP 임베딩
 (`product_garment_embedding`, pgvector)을 쓴다. 홈·상품 상세 조회 경로에서는 부르지 않는다.
-BE 야간 배치가 불러 결과를 BE 캐시에 넣는다(`docs/requests/BE/047`, CH034·CH035).
+BE 야간 배치가 불러 결과를 BE 캐시에 넣는다(`docs/plans/BE/CH004-home-recommend.md`, CH034·CH035).
 
 배치 순서: **후보 동기화 → 유사 상품 → 개인화.** 후보 동기화가 먼저여야 나머지 둘이 팔린 상품을
 거른다.

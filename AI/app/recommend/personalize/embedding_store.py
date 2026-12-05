@@ -54,7 +54,7 @@ from app.core.db import get_vector_engine
 # EMBEDDING_DIM과 반드시 같아야 한다.
 EMBEDDING_DIM = 512
 
-# 노출 가능한 판매 상태. BE 배치가 후보 동기화 대상으로 고르는 상태와 같다(docs/requests/BE/047).
+# 노출 가능한 판매 상태. BE 배치가 후보 동기화 대상으로 고르는 상태와 같다(docs/plans/BE/CH004-home-recommend.md).
 # `scripts/backfill_garment_embeddings.py`도 백필 대상을 이것으로 고른다.
 VISIBLE_SALE_STATUS = frozenset({"ON_SALE", "AUCTION_SCHEDULED", "AUCTION_IN_PROGRESS"})
 
