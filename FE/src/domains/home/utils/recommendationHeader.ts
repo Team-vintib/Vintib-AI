@@ -1,6 +1,5 @@
 import {
   isRecommendationAnchorType,
-  RECOMMENDATION_NAME_MAX_LENGTH,
   RECOMMENDATION_SUBTITLE_FALLBACK,
   RECOMMENDATION_TITLE_ANCHORED,
   RECOMMENDATION_TITLE_FALLBACK,
@@ -9,30 +8,15 @@ import {
 } from '@/domains/home/constants/homeRecommendation'
 import type { RecommendationAnchorType } from '@/domains/home/constants/homeRecommendation'
 import type { HomeRecommendedProductItem } from '@/domains/home/types/homeView.types'
+import {
+  getWithParticle,
+  truncateRecommendationName,
+} from '@/domains/home/utils/recommendationText'
 
 interface RecommendationGroup {
   type: RecommendationAnchorType
   count: number
   name: string | null
-}
-
-const truncateName = (rawName: string) => {
-  const chars = Array.from(rawName.trim())
-
-  if (chars.length > RECOMMENDATION_NAME_MAX_LENGTH) {
-    // 자른 자리가 공백이면 "니트 …"처럼 보이지 않게 끝 공백을 지운 뒤 말줄임표를 붙인다.
-    const kept = Array.from(chars.slice(0, RECOMMENDATION_NAME_MAX_LENGTH).join('').trimEnd())
-    return { text: `${kept.join('')}…`, lastChar: kept[kept.length - 1] ?? '' }
-  }
-
-  return { text: chars.join(''), lastChar: chars[chars.length - 1] ?? '' }
-}
-
-// 한글 음절이고 받침이 있으면 '과', 그 외(받침 없음·한글 아님)는 '와'
-const getParticle = (lastChar: string) => {
-  const code = lastChar.codePointAt(0) ?? 0
-
-  return code >= 0xac00 && code <= 0xd7a3 && (code - 0xac00) % 28 !== 0 ? '과' : '와'
 }
 
 // CH003 "UX 결정" 기준: 대표 근거(최다 묶음, 동률이면 먼저 나온 묶음)로 제목·부제를 만들고 다른 묶음 카드에만 caption을 붙인다.
@@ -81,8 +65,8 @@ export const toRecommendationHeader = (
   let subtitle = `${verb} 상품과 닮은 옷`
 
   if (trimmedName) {
-    const truncated = truncateName(trimmedName)
-    subtitle = `${verb} '${truncated.text}'${getParticle(truncated.lastChar)} 닮은 옷`
+    const truncated = truncateRecommendationName(trimmedName)
+    subtitle = `${verb} '${truncated.text}'${getWithParticle(truncated.lastChar)} 닮은 옷`
   }
 
   const captions = new Map<number, string>()

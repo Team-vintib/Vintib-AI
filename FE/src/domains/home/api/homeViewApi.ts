@@ -1,11 +1,19 @@
-import { homeMockData, homeMockRecommendedProductsMixed } from '@/domains/home/constants/homeMockData'
-import { RECOMMENDATION_VISIBLE_COUNT } from '@/domains/home/constants/homeRecommendation'
+import {
+  homeMockData,
+  homeMockRecommendedLivesMixed,
+  homeMockRecommendedProductsMixed,
+} from '@/domains/home/constants/homeMockData'
+import {
+  LIVE_RECOMMENDATION_VISIBLE_COUNT,
+  RECOMMENDATION_VISIBLE_COUNT,
+} from '@/domains/home/constants/homeRecommendation'
 import type {
   HomeCategoryProductSection,
   HomeFollowedSellerItem,
   HomeLiveCardItem,
   HomeProductCardItem,
   HomeProductSaleStatus,
+  HomeRecommendedLiveItem,
   HomeRecommendedProductItem,
   HomeViewData,
 } from '@/domains/home/types/homeView.types'
@@ -105,6 +113,26 @@ interface HomeRecommendationResponse {
   items: HomeRecommendationItemResponse[]
 }
 
+// BE `LiveRecommendationReasonResponse` 기준 (REC-001, CH005)
+// matchedProductId·matchedProductName도 내려오지만 화면에 쓰지 않아 받지 않는다.
+interface LiveRecommendationReasonResponse {
+  type: string
+  matchType: string | null
+  anchorProductId: number | null
+  anchorProductName: string | null
+}
+
+// BE `HomeLiveRecommendationItemResponse` 기준 (REC-001, CH005)
+interface HomeLiveRecommendationItemResponse {
+  live: HomeLiveCardResponse
+  reason: LiveRecommendationReasonResponse
+}
+
+// BE `HomeLiveRecommendationResponse` 기준 (REC-001, CH005)
+interface HomeLiveRecommendationResponse {
+  items: HomeLiveRecommendationItemResponse[]
+}
+
 interface GetHomeViewDataOptions {
   isAuthenticated?: boolean
 }
@@ -193,6 +221,29 @@ export const getHomeRecommendations = async (
   return unwrapApiData(data).items.map((item) => ({
     ...toHomeProductCardItem(item.product),
     reasonType: item.reason.type,
+    anchorProductId: item.reason.anchorProductId,
+    anchorProductName: item.reason.anchorProductName,
+  }))
+}
+
+// 로그인 회원의 개인화 라이브 추천. 홈 본문과 따로 호출한다(인증 필요).
+export const getHomeLiveRecommendations = async (
+  size = LIVE_RECOMMENDATION_VISIBLE_COUNT,
+): Promise<HomeRecommendedLiveItem[]> => {
+  if (!HOME_API_ENABLED) {
+    // 콜드스타트 화면 확인은 homeMockRecommendedLivesColdStart로 바꿔 본다.
+    return homeMockRecommendedLivesMixed
+  }
+
+  const { data } = await http.get<ApiResponse<HomeLiveRecommendationResponse>>(
+    '/home/live-recommendations',
+    { params: { size } },
+  )
+
+  return unwrapApiData(data).items.map((item) => ({
+    ...toHomeLiveCardItem(item.live),
+    reasonType: item.reason.type,
+    matchType: item.reason.matchType,
     anchorProductId: item.reason.anchorProductId,
     anchorProductName: item.reason.anchorProductName,
   }))

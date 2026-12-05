@@ -5,6 +5,7 @@ import { RouterLink } from 'vue-router'
 import { useAuthStore } from '@/domains/auth/stores/authStore'
 import CategoryProductTabs from '@/domains/home/components/CategoryProductTabs.vue'
 import HomeHeroCarousel from '@/domains/home/components/HomeHeroCarousel.vue'
+import HomeLiveRecommendation from '@/domains/home/components/HomeLiveRecommendation.vue'
 import HomeRecommendationSkeleton from '@/domains/home/components/HomeRecommendationSkeleton.vue'
 import HomeSearchPanel from '@/domains/home/components/HomeSearchPanel.vue'
 import HomeSection from '@/domains/home/components/HomeSection.vue'
@@ -19,6 +20,7 @@ import { toRecommendationHeader } from '@/domains/home/utils/recommendationHeade
 import type {
   HomePopularHostLive,
   HomeRecommendationStatus,
+  HomeRecommendedLiveItem,
   HomeRecommendedProductItem,
   HomeViewData,
 } from '@/domains/home/types/homeView.types'
@@ -35,6 +37,8 @@ const props = defineProps<{
   categoryProductTabs: ProductCategoryTabSection[]
   recommendedProducts: HomeRecommendedProductItem[]
   recommendationStatus: HomeRecommendationStatus
+  recommendedLives: HomeRecommendedLiveItem[]
+  liveRecommendationStatus: HomeRecommendationStatus
 }>()
 
 const emit = defineEmits<{
@@ -119,6 +123,11 @@ const handleAvatarError = (event: Event) => {
         </RouterLink>
       </div>
     </HomeSection>
+
+    <HomeLiveRecommendation
+      :recommended-lives="recommendedLives"
+      :status="liveRecommendationStatus"
+    />
 
     <HomeSection
       title-id="live-now-title"

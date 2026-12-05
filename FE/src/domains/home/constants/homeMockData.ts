@@ -1,4 +1,8 @@
-import type { HomeRecommendedProductItem, HomeViewData } from '../types/homeView.types'
+import type {
+  HomeRecommendedLiveItem,
+  HomeRecommendedProductItem,
+  HomeViewData,
+} from '../types/homeView.types'
 
 // 임시 view model / Mock 전용 — 추천 근거 확인용 목업(CH003 1단계).
 // 앵커 섞임: 대표 근거 WISH 9001(3건), 다른 묶음 TRYON 9002(이름 20자 초과)·BID 9003(이름 없음), 폴백 2건.
@@ -268,6 +272,180 @@ export const homeMockRecommendedProductsFallback: HomeRecommendedProductItem[] =
     price: 83000,
     isWished: false,
     reasonType: 'INTEREST',
+    anchorProductId: null,
+    anchorProductName: null,
+  },
+]
+
+// Mock 전용 — 추천 라이브 확인용 목업(CH004).
+// 근거 섞임: EXACT·SIMILAR, 이름 20자 초과, 이름 없음, 팔로우·진행 중(시청자 0)·예정 폴백.
+export const homeMockRecommendedLivesMixed: HomeRecommendedLiveItem[] = [
+  {
+    id: 101,
+    status: 'LIVE',
+    title: '90s 데님 재킷 라이브 셀렉션',
+    hostId: 9101,
+    hostName: 'Archive Room',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1516762689617-e1cffcef479d?auto=format&fit=crop&w=900&q=80',
+    viewerCount: 128,
+    startedAt: '2026-07-27T20:00:00+09:00',
+    reasonType: 'WISH',
+    matchType: 'EXACT',
+    anchorProductId: 9001,
+    anchorProductName: '리바이스 501 워시드 데님',
+  },
+  {
+    id: 201,
+    status: 'SCHEDULED',
+    title: '주말 니트웨어 프리뷰',
+    hostId: 9201,
+    hostName: 'Slow Knit Market',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1489987707025-afc232f7ea0f?auto=format&fit=crop&w=900&q=80',
+    scheduledProductCount: 8,
+    scheduledAt: '2026-07-28T21:00:00+09:00',
+    reasonType: 'TRYON',
+    matchType: 'SIMILAR',
+    anchorProductId: 9002,
+    anchorProductName: '빈티지 울 피셔맨 케이블 니트 스웨터 오트밀 컬러 라지',
+  },
+  {
+    id: 103,
+    status: 'LIVE',
+    title: '레더 아우터 컬렉션 경매',
+    hostId: 9103,
+    hostName: 'Heritage Depot',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=900&q=80',
+    viewerCount: 64,
+    startedAt: '2026-07-27T20:00:00+09:00',
+    reasonType: 'BID',
+    matchType: 'SIMILAR',
+    anchorProductId: 9003,
+    anchorProductName: null,
+  },
+  {
+    id: 102,
+    status: 'LIVE',
+    title: '디자이너 백 빈티지 경매',
+    hostId: 9102,
+    hostName: 'Second Vault',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1590874103328-eac38a683ce7?auto=format&fit=crop&w=900&q=80',
+    viewerCount: 86,
+    startedAt: '2026-07-27T20:00:00+09:00',
+    reasonType: 'FOLLOWING',
+    matchType: null,
+    anchorProductId: null,
+    anchorProductName: null,
+  },
+  {
+    id: 104,
+    status: 'LIVE',
+    title: '스트리트 스니커즈 정리 방송',
+    hostId: 9104,
+    hostName: 'Shoe Box',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1516762689617-e1cffcef479d?auto=format&fit=crop&w=900&q=80',
+    viewerCount: 0,
+    startedAt: '2026-07-27T20:00:00+09:00',
+    reasonType: 'LIVE_NOW',
+    matchType: null,
+    anchorProductId: null,
+    anchorProductName: null,
+  },
+  {
+    id: 202,
+    status: 'SCHEDULED',
+    title: '실버 주얼리 소장품 오픈',
+    hostId: 9202,
+    hostName: '925 Collective',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1515562141207-7a88fb7ce338?auto=format&fit=crop&w=900&q=80',
+    scheduledProductCount: 6,
+    scheduledAt: '2026-07-29T20:30:00+09:00',
+    reasonType: 'UPCOMING',
+    matchType: null,
+    anchorProductId: null,
+    anchorProductName: null,
+  },
+]
+
+// Mock 전용 — 콜드스타트(신호·팔로우 없음): 전부 LIVE_NOW·UPCOMING, 4장만 보인다.
+export const homeMockRecommendedLivesColdStart: HomeRecommendedLiveItem[] = [
+  {
+    id: 101,
+    status: 'LIVE',
+    title: '90s 데님 재킷 라이브 셀렉션',
+    hostId: 9101,
+    hostName: 'Archive Room',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1516762689617-e1cffcef479d?auto=format&fit=crop&w=900&q=80',
+    viewerCount: 128,
+    startedAt: '2026-07-27T20:00:00+09:00',
+    reasonType: 'LIVE_NOW',
+    matchType: null,
+    anchorProductId: null,
+    anchorProductName: null,
+  },
+  {
+    id: 102,
+    status: 'LIVE',
+    title: '디자이너 백 빈티지 경매',
+    hostId: 9102,
+    hostName: 'Second Vault',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1590874103328-eac38a683ce7?auto=format&fit=crop&w=900&q=80',
+    viewerCount: 86,
+    startedAt: '2026-07-27T20:00:00+09:00',
+    reasonType: 'LIVE_NOW',
+    matchType: null,
+    anchorProductId: null,
+    anchorProductName: null,
+  },
+  {
+    id: 103,
+    status: 'LIVE',
+    title: '레더 아우터 컬렉션 경매',
+    hostId: 9103,
+    hostName: 'Heritage Depot',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=900&q=80',
+    viewerCount: 64,
+    startedAt: '2026-07-27T20:00:00+09:00',
+    reasonType: 'LIVE_NOW',
+    matchType: null,
+    anchorProductId: null,
+    anchorProductName: null,
+  },
+  {
+    id: 201,
+    status: 'SCHEDULED',
+    title: '주말 니트웨어 프리뷰',
+    hostId: 9201,
+    hostName: 'Slow Knit Market',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1489987707025-afc232f7ea0f?auto=format&fit=crop&w=900&q=80',
+    scheduledProductCount: 8,
+    scheduledAt: '2026-07-28T21:00:00+09:00',
+    reasonType: 'UPCOMING',
+    matchType: null,
+    anchorProductId: null,
+    anchorProductName: null,
+  },
+  {
+    id: 202,
+    status: 'SCHEDULED',
+    title: '실버 주얼리 소장품 오픈',
+    hostId: 9202,
+    hostName: '925 Collective',
+    thumbnailUrl:
+      'https://images.unsplash.com/photo-1515562141207-7a88fb7ce338?auto=format&fit=crop&w=900&q=80',
+    scheduledProductCount: 6,
+    scheduledAt: '2026-07-29T20:30:00+09:00',
+    reasonType: 'UPCOMING',
+    matchType: null,
     anchorProductId: null,
     anchorProductName: null,
   },
