@@ -451,6 +451,28 @@
 
 ---
 
+### `personalized_live_recommendation`
+
+회원별 개인화 라이브 추천 캐시(REC-001, CH005). 갱신 잡(야간 03:00 + 30분 주기)이 회원 단위로 교체하고 홈 라이브 추천이 읽는다. FK 없음 — 종료·취소된 라이브와 삭제 상품은 서빙 시점에 거른다.
+
+| 컬럼 | 타입 | NULL | 기본값 | 키 | 설명 |
+| --- | --- | --- | --- | --- | --- |
+| `id` | `bigint` | NOT NULL |  | PK | PK. IDENTITY 자동 채번. |
+| `member_id` | `bigint` | NOT NULL |  |  | 추천받는 회원. |
+| `live_id` | `bigint` | NOT NULL |  |  | 추천 라이브. |
+| `score` | `double precision` | NOT NULL |  |  | AI 점수(편성 상품 점수 상위 3개 평균). 참고용이며 순서는 rank 가 정한다. |
+| `rank` | `integer` | NOT NULL |  |  | 추천 순위. 0부터, AI 응답 순서 그대로. |
+| `matched_product_id` | `bigint` |  |  |  | 그 라이브에서 회원 취향에 가장 잘 맞는 편성 상품. |
+| `anchor_product_id` | `bigint` |  |  |  | 추천 근거가 된 회원 신호 상품. matched_product_id 와 같으면 그 상품 자체가 편성된 방송이다. |
+| `anchor_type` | `varchar(16)` |  |  |  | 근거 신호 유형 PURCHASE/BID/TRYON/WISH. AI 값 그대로 담아 CHECK 를 걸지 않는다. |
+| `computed_at` | `timestamp without time zone` | NOT NULL |  |  | 갱신 잡 계산 시각. 7일 지난 행은 실행 끝에 지운다. |
+
+**인덱스**
+
+- `idx_personalized_live_recommendation_member_rank` — `CREATE INDEX idx_personalized_live_recommendation_member_rank ON public.personalized_live_recommendation USING btree (member_id, rank)`
+
+---
+
 ### `personalized_recommendation`
 
 회원별 개인화 추천 캐시(REC-001). 야간 배치가 회원 단위로 교체하고 홈 추천이 읽는다. FK 없음 — 삭제 상품은 서빙 시점에 거른다.

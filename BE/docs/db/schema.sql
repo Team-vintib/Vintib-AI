@@ -648,7 +648,7 @@ CREATE TABLE follow (
 );
 
 -- =============================================================================
--- 12. 추천 캐시 (REC-001, CH004)
+-- 12. 추천 캐시 (REC-001, CH004·CH005)
 -- =============================================================================
 
 -- 회원별 개인화 추천. 야간 배치가 AI 결과로 회원 단위로 지우고 다시 채우며, 홈 추천은 이 테이블만
@@ -666,3 +666,20 @@ CREATE TABLE personalized_recommendation (
 );
 
 CREATE INDEX idx_personalized_recommendation_member_rank ON personalized_recommendation (member_id, rank);
+
+-- 회원별 개인화 라이브 추천(CH005). 갱신 잡(야간 03:00 + 30분 주기)이 AI 결과로 회원 단위로 지우고 다시
+-- 채우며, 홈 라이브 추천은 이 테이블만 읽는다. FK를 걸지 않는다 — 종료·취소된 라이브와 삭제된 상품은
+-- 서빙 시점에 거른다. matched_product_id = anchor_product_id면 근거 상품 그 자체가 편성된 방송이다.
+CREATE TABLE personalized_live_recommendation (
+    id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    member_id          BIGINT           NOT NULL,
+    live_id            BIGINT           NOT NULL,
+    score              DOUBLE PRECISION NOT NULL,
+    rank               INTEGER          NOT NULL,
+    matched_product_id BIGINT,
+    anchor_product_id  BIGINT,
+    anchor_type        VARCHAR(16),
+    computed_at        TIMESTAMP        NOT NULL
+);
+
+CREATE INDEX idx_personalized_live_recommendation_member_rank ON personalized_live_recommendation (member_id, rank);
