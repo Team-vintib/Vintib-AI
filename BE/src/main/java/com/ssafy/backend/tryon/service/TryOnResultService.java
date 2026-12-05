@@ -14,6 +14,7 @@ import com.ssafy.backend.product.entity.Product;
 import com.ssafy.backend.product.repository.CategoryRepository;
 import com.ssafy.backend.product.repository.ProductRepository;
 import com.ssafy.backend.product.service.ProductImageService;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import com.ssafy.backend.tryon.dto.response.TryOnResultResponse;
 import com.ssafy.backend.tryon.dto.response.TryOnResultResponse.TopCategory;
 import com.ssafy.backend.tryon.entity.MemberBodyProfile;
@@ -32,6 +33,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClientException;
@@ -66,6 +68,7 @@ public class TryOnResultService {
     private final AwsProperties awsProperties;
     private final AiClient aiClient;
     private final CategoryRepository categoryRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     /**
      * <b>쓰기 트랜잭션이어야 한다.</b> 클래스 기본({@code readOnly = true})을 그대로 쓰면
@@ -140,10 +143,15 @@ public class TryOnResultService {
     @Transactional
     public void deleteResult(Long memberId, Long resultId) {
         TryOnResult result = getOwnedResult(memberId, resultId);
+        boolean wasSignal = result.getStatus() == TryOnResultStatus.SUCCESS;
         if (result.getImageKey() != null) {
             s3StorageService.delete(awsProperties.s3().privateBucket(), result.getImageKey());
         }
         result.softDelete();
+        // 성공한 시착만 추천 신호다. 대기·실패 결과를 지워도 신호는 그대로다(CH006).
+        if (wasSignal) {
+            eventPublisher.publishEvent(new RecommendSignalChangedEvent(memberId));
+        }
     }
 
     /**
@@ -222,6 +230,7 @@ public class TryOnResultService {
                 .status(TryOnResultStatus.SUCCESS)
                 .build();
         tryOnResultRepository.save(result);
+        eventPublisher.publishEvent(new RecommendSignalChangedEvent(memberId));
 
         TopCategory topCategory = resolveTopCategories(List.of(product.getCategoryId())).get(product.getCategoryId());
         return TryOnResultResponse.of(result, resultImageUrl(result), topCategory);
@@ -243,6 +252,8 @@ public class TryOnResultService {
                         imageUrl.toString(),
                         fitTitle != null ? fitTitle.toString() : null,
                         fitDescription != null ? fitDescription.toString() : null);
+                // 조회 중 폴링으로 시착이 성공 확정됐다 — 이때부터 추천 신호다(CH006).
+                eventPublisher.publishEvent(new RecommendSignalChangedEvent(result.getMember().getId()));
             } else if (job.isFailed()) {
                 result.fail();
             } else if ("processing".equals(job.status())) {

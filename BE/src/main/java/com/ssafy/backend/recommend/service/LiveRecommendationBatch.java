@@ -30,6 +30,7 @@ public class LiveRecommendationBatch {
 
     private final RecommendSignalCollector signalCollector;
     private final LiveRecommendationCacheService cacheService;
+    private final RecommendMemberLock memberLock;
 
     /** 야간 단계와 30분 실행이 겹치면 나중 것은 건너뛴다(같은 회원을 동시에 교체하지 않는다). */
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -63,9 +64,15 @@ public class LiveRecommendationBatch {
         int succeeded = 0;
         int none = 0;
         int failed = 0;
+        int skipped = 0;
         int consecutiveFailures = 0;
         boolean aborted = false;
         for (Long memberId : memberIds) {
+            if (!memberLock.tryLock(memberId)) {
+                // 행동 직후 갱신(CH006)이 이 회원을 지금 최신 신호로 계산하고 있다. 실패가 아니라 연속 실패에 세지 않는다.
+                skipped++;
+                continue;
+            }
             RefreshOutcome outcome;
             try {
                 outcome = cacheService.refresh(memberId, lineups, now);
@@ -73,6 +80,8 @@ public class LiveRecommendationBatch {
                 // 회원 하나의 실패(DB 오류 등)가 실행 전체를 멈추면 안 된다. 다음 주기에 다시 시도한다.
                 outcome = RefreshOutcome.FAILED;
                 log.warn("회원 {} 라이브 추천 캐시 갱신 중 예외 - 스킵", memberId, e);
+            } finally {
+                memberLock.unlock(memberId);
             }
             switch (outcome) {
                 case SUCCESS -> succeeded++;
@@ -89,7 +98,7 @@ public class LiveRecommendationBatch {
 
         // 이번에 계산한 행은 computed_at = now라 지워지지 않는다.
         int purged = cacheService.purgeComputedBefore(now.minusDays(RETENTION_DAYS));
-        log.info("라이브 추천 캐시 갱신 종료{} - 대상 {}명, 성공 {}, none {}, 실패 {}, 오래된 캐시 정리 {}행",
-                aborted ? "(중단)" : "", memberIds.size(), succeeded, none, failed, purged);
+        log.info("라이브 추천 캐시 갱신 종료{} - 대상 {}명, 성공 {}, none {}, 실패 {}, 갱신 중이라 건너뜀 {}, 오래된 캐시 정리 {}행",
+                aborted ? "(중단)" : "", memberIds.size(), succeeded, none, failed, skipped, purged);
     }
 }
