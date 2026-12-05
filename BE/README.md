@@ -208,8 +208,9 @@ BE/
 │   │   ├── entity/               # RefundRequest, RefundReason, RefundStatus
 │   │   ├── repository/           # RefundRequestRepository
 │   │   └── dto/
-│   ├── recommend/                # 개인화 상품·라이브 추천 배치·캐시 (REC-001, CH004·CH005)
-│   │   ├── service/              # RecommendationNightlyJob(03:00 단일 cron: 후보 동기화 → 유사 상품 캐시 → 개인화 캐시 → 라이브 추천 캐시), RecommendCandidateSyncService, PersonalizedRecommendationBatch·CacheService, RecommendSignalCollector(구매·입찰·시착·찜 신호), ProductEmbeddingCleanupHook(상품 삭제 커밋 후 AI 임베딩 삭제), LiveRecommendationBatch·CacheService(진행 중 + 7일 안 예정 라이브를 회원별로 점수화), LiveRecommendationRefreshScheduler(30분 주기, 전용 스레드)
+│   ├── recommend/                # 개인화 상품·라이브 추천 배치·캐시·행동 직후 갱신 (REC-001, CH004·CH005·CH006)
+│   │   ├── service/              # RecommendationNightlyJob(03:00 단일 cron: 후보 동기화 → 유사 상품 캐시 → 개인화 캐시 → 라이브 추천 캐시), RecommendCandidateSyncService, PersonalizedRecommendationBatch·CacheService, RecommendSignalCollector(구매·입찰·시착·찜 신호), ProductEmbeddingCleanupHook(상품 삭제 커밋 후 AI 임베딩 삭제), LiveRecommendationBatch·CacheService(진행 중 + 7일 안 예정 라이브를 회원별로 점수화), LiveRecommendationRefreshScheduler(30분 주기, 전용 스레드), RecommendRefreshListener·RecommendRefreshScheduler(신호 행동 커밋 후 회원별 30초 묶어 두 캐시 재계산, 전용 2스레드), RecommendMemberLock(배치와 같은 회원 동시 교체 방지)
+│   │   ├── event/                # RecommendSignalChangedEvent — 찜·입찰·시착·구매·환불 서비스가 발행
 │   │   ├── entity/               # PersonalizedRecommendation·PersonalizedLiveRecommendation(회원별 캐시), RecommendSignalType
 │   │   └── repository/           # PersonalizedRecommendationRepository, PersonalizedLiveRecommendationRepository, RecommendSignalQueryRepository — 네 도메인 신호 읽기 전용 질의
 │   └── global/                  # 도메인 무관 공통 — BE 2인 공유
