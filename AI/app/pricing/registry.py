@@ -138,7 +138,10 @@ ATTRIBUTE_EXTRACTOR_BACKENDS: dict[str, AttributeExtractorConfig] = {
     "llm": {
         "model_id": "gemini-3.5-flash",
         "timeout_seconds": 15.0,
-        "max_output_tokens": 256,
+        # CH040 보강 2: 256이면 모델의 추론 토큰이 한도를 다 써서 답이 잘렸다(1차 수집 B 33건 전부
+        # 파싱 실패). JSON 답 자체는 짧지만 추론 토큰 몫을 넉넉히 둔다 — 근거 있는 값은 아니고
+        # B 시험 5건의 thoughtsTokenCount로 다시 본다.
+        "max_output_tokens": 2048,
     },
 }
 # 코드를 커밋해서 스왑하지 않는다 — `PRICING_ATTRIBUTE_EXTRACTOR` 배포 환경변수로 바꾼다
