@@ -3,7 +3,11 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/domains/auth/stores/authStore'
-import { getHomeRecommendations, getHomeViewData } from '@/domains/home/api/homeViewApi'
+import {
+  getHomeLiveRecommendations,
+  getHomeRecommendations,
+  getHomeViewData,
+} from '@/domains/home/api/homeViewApi'
 import GuestHome from '@/domains/home/components/GuestHome.vue'
 import MemberHome from '@/domains/home/components/MemberHome.vue'
 import { getPublicProfile } from '@/domains/profile/api/profileApi'
@@ -21,6 +25,7 @@ import type {
   HomePopularHostLive,
   HomeProductCardItem,
   HomeRecommendationStatus,
+  HomeRecommendedLiveItem,
   HomeRecommendedProductItem,
   HomeViewData,
 } from '@/domains/home/types/homeView.types'
@@ -47,6 +52,9 @@ const categoryProductTabs = ref<ProductCategoryTabSection[]>([])
 // 추천은 홈 본문과 따로 불러온 상태다(홈 데이터에 넣지 않는다).
 const recommendedProducts = ref<HomeRecommendedProductItem[]>([])
 const recommendationStatus = ref<HomeRecommendationStatus>('idle')
+// 추천 라이브도 홈 본문·상품 추천과 따로 불러온다(CH004).
+const recommendedLives = ref<HomeRecommendedLiveItem[]>([])
+const liveRecommendationStatus = ref<HomeRecommendationStatus>('idle')
 // 로그인 상태가 바뀌어 다시 불러올 때 이전 요청 결과가 늦게 와서 덮어쓰지 않게 거르는 순번이다.
 let homeLoadSequence = 0
 // GuestHome은 추천 prop이 없어 root attrs로 새지 않도록 회원 홈일 때만 넘긴다.
@@ -55,6 +63,8 @@ const homeComponentProps = computed(() =>
     ? {
         recommendedProducts: recommendedProducts.value,
         recommendationStatus: recommendationStatus.value,
+        recommendedLives: recommendedLives.value,
+        liveRecommendationStatus: liveRecommendationStatus.value,
       }
     : {},
 )
@@ -147,6 +157,27 @@ const loadRecommendations = async (sequence: number) => {
   }
 }
 
+// 추천 라이브 실패·0건도 오류 문구 없이 섹션만 숨긴다.
+const loadLiveRecommendations = async (sequence: number) => {
+  try {
+    const items = await getHomeLiveRecommendations()
+
+    if (sequence !== homeLoadSequence) {
+      return
+    }
+
+    recommendedLives.value = items
+    liveRecommendationStatus.value = items.length > 0 ? 'ready' : 'hidden'
+  } catch {
+    if (sequence !== homeLoadSequence) {
+      return
+    }
+
+    recommendedLives.value = []
+    liveRecommendationStatus.value = 'hidden'
+  }
+}
+
 // 팔로워가 가장 많은 예약 라이브 호스트를 찾는다(홈 배너용). 개별 조회 실패는 무시한다.
 const loadPopularHostLive = async (data: HomeViewData) => {
   const scheduledLives: HomeLiveCardItem[] = data.scheduledLives
@@ -216,13 +247,17 @@ const loadHomeData = async () => {
   popularHostLive.value = null
   categoryProductTabs.value = []
   recommendedProducts.value = []
+  recommendedLives.value = []
 
   // 로그인 상태면 홈 본문과 동시에 추천 호출을 시작한다(본문 렌더를 기다리게 하지 않는다).
   if (authStore.isAuthenticated) {
     recommendationStatus.value = 'loading'
+    liveRecommendationStatus.value = 'loading'
     void loadRecommendations(sequence)
+    void loadLiveRecommendations(sequence)
   } else {
     recommendationStatus.value = 'idle'
+    liveRecommendationStatus.value = 'idle'
   }
 
   try {
