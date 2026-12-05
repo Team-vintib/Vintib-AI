@@ -22,6 +22,7 @@ import com.ssafy.backend.product.entity.Product;
 import com.ssafy.backend.product.repository.CategoryRepository;
 import com.ssafy.backend.product.repository.ProductRepository;
 import com.ssafy.backend.product.service.ProductImageService;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import com.ssafy.backend.tryon.dto.response.TryOnResultResponse;
 import com.ssafy.backend.tryon.entity.MemberBodyProfile;
 import com.ssafy.backend.tryon.entity.TryOnResult;
@@ -36,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestClientException;
 
@@ -45,6 +47,9 @@ class TryOnResultServiceTest {
     private static final Long MEMBER_ID = 1L;
     private static final Long PRODUCT_ID = 1L;
     private static final String PRIVATE_BUCKET = "private-bucket";
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @Mock
     private TryOnResultRepository tryOnResultRepository;
@@ -95,7 +100,8 @@ class TryOnResultServiceTest {
                 s3StorageService,
                 awsProperties,
                 aiClient,
-                categoryRepository);
+                categoryRepository,
+                eventPublisher);
     }
 
     @Test
@@ -210,6 +216,25 @@ class TryOnResultServiceTest {
 
         verify(s3StorageService).delete(PRIVATE_BUCKET, "tryon-results/1/a.jpg");
         assertThat(result.getDeletedAt()).isNotNull();
+        // 성공한 시착이 사라지면 추천 신호에서도 빠진다.
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(MEMBER_ID));
+    }
+
+    @Test
+    void 대기중이던_시착_결과를_삭제하면_추천_신호가_아니라_갱신을_예약하지_않는다() {
+        when(member.getId()).thenReturn(MEMBER_ID);
+        TryOnResult result = TryOnResult.builder()
+                .member(member)
+                .product(product)
+                .jobId("job-123")
+                .status(TryOnResultStatus.PENDING)
+                .build();
+        when(tryOnResultRepository.findById(10L)).thenReturn(Optional.of(result));
+
+        tryOnResultService.deleteResult(MEMBER_ID, 10L);
+
+        assertThat(result.getDeletedAt()).isNotNull();
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test
@@ -224,6 +249,7 @@ class TryOnResultServiceTest {
 
         assertThat(response.imageUrl()).isEqualTo("https://s3.example/presigned");
         verify(s3StorageService).put(eq(PRIVATE_BUCKET), anyString(), eq(bytes), eq("image/png"));
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(MEMBER_ID));
     }
 
     @Test
@@ -319,6 +345,8 @@ class TryOnResultServiceTest {
         assertThat(response.status()).isEqualTo(TryOnResultStatus.SUCCESS);
         assertThat(response.imageUrl()).isEqualTo("https://ai.example/result.png");
         assertThat(response.fitTitle()).isEqualTo("적당해요");
+        // 폴링으로 성공이 확정된 순간부터 추천 신호다.
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(MEMBER_ID));
     }
 
     @Test
@@ -337,6 +365,7 @@ class TryOnResultServiceTest {
 
         assertThat(response.status()).isEqualTo(TryOnResultStatus.FAILED);
         assertThat(response.imageUrl()).isNull();
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test

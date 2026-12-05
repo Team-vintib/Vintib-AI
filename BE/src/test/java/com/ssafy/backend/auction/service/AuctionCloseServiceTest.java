@@ -23,6 +23,7 @@ import com.ssafy.backend.notification.port.NotificationCommandPort;
 import com.ssafy.backend.live.port.ProductQueryPort;
 import com.ssafy.backend.member.entity.Member;
 import com.ssafy.backend.member.repository.MemberRepository;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
@@ -41,6 +43,9 @@ class AuctionCloseServiceTest {
     private static final Long PRODUCT_ID = 2001L;
     private static final Long AUCTION_ID = 301L;
     private static final Long ORDER_ID = 5001L;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @Mock
     private AuctionRepository auctionRepository;
@@ -84,7 +89,8 @@ class AuctionCloseServiceTest {
                 productCommandPort,
                 pointCommandPort,
                 orderCommandPort,
-                notificationCommandPort);
+                notificationCommandPort,
+                eventPublisher);
     }
 
     /** 종료 시각이 이미 지난 진행 중 경매. 시작 후 시계를 되돌릴 수 없어 필드를 직접 당긴다. */
@@ -121,6 +127,8 @@ class AuctionCloseServiceTest {
         assertThat(auction.getEndedAt()).isNotNull();
         // 이게 빠지면 같은 물건을 다음 방송에서 또 팔 수 있다.
         verify(productCommandPort).markSold(PRODUCT_ID);
+        // 낙찰자의 입찰 신호가 구매 신호로 바뀐다 — 추천 갱신을 예약한다.
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(BIDDER_ID));
     }
 
     @Test
@@ -195,6 +203,7 @@ class AuctionCloseServiceTest {
 
         verify(orderCommandPort, never()).createAuctionWinOrder(any());
         verify(pointCommandPort, never()).convertHoldToPayment(anyLong(), anyLong());
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test
