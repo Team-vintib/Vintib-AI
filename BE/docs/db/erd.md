@@ -251,6 +251,7 @@ stateDiagram-v2
 | 알림함 | `ix_notification_member (member_id, is_read, created_at DESC)` |
 | 자동 구매 확정 스케줄러 | `ix_orders_auto_confirm (auto_confirm_at) WHERE status='DELIVERED'` |
 | 홈 개인화 추천(REC-001) | `idx_personalized_recommendation_member_rank (member_id, rank)` |
+| 홈 개인화 라이브 추천(REC-001) | `idx_personalized_live_recommendation_member_rank (member_id, rank)` |
 
 > **검색은 Elasticsearch 대신 `pg_trgm`으로 간다.** 3주 일정에서 ES는 인프라 부담(단일 EC2 16GB에 이미 6개 서비스 동거)이 크고, `LIKE '%키워드%'`는 B-Tree 인덱스를 못 탄다. `pg_trgm` GIN은 그 중간에서 추가 인프라 없이 부분 일치를 인덱스로 처리한다.
 

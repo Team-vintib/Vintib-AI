@@ -24,10 +24,14 @@ class RecommendationNightlyJobTest {
     @Mock
     private PersonalizedRecommendationBatch personalizedRecommendationBatch;
 
+    @Mock
+    private LiveRecommendationBatch liveRecommendationBatch;
+
     @Test
     void 후보_동기화가_실패해도_유사_상품과_개인화가_순서대로_돈다() {
         RecommendationNightlyJob job = new RecommendationNightlyJob(
-                candidateSyncService, similarProductCacheScheduler, personalizedRecommendationBatch);
+                candidateSyncService, similarProductCacheScheduler, personalizedRecommendationBatch,
+                liveRecommendationBatch);
         doThrow(new ResourceAccessException("AI down")).when(candidateSyncService).sync();
 
         job.run();
@@ -41,7 +45,8 @@ class RecommendationNightlyJobTest {
     @Test
     void 유사_상품_단계가_실패해도_개인화는_돈다() {
         RecommendationNightlyJob job = new RecommendationNightlyJob(
-                candidateSyncService, similarProductCacheScheduler, personalizedRecommendationBatch);
+                candidateSyncService, similarProductCacheScheduler, personalizedRecommendationBatch,
+                liveRecommendationBatch);
         doThrow(new IllegalStateException("db error")).when(similarProductCacheScheduler).refreshAll();
 
         job.run();
@@ -49,5 +54,19 @@ class RecommendationNightlyJobTest {
         InOrder order = inOrder(similarProductCacheScheduler, personalizedRecommendationBatch);
         order.verify(similarProductCacheScheduler).refreshAll();
         order.verify(personalizedRecommendationBatch).refreshAll();
+    }
+
+    @Test
+    void 개인화_단계가_실패해도_라이브_추천은_마지막에_돈다() {
+        RecommendationNightlyJob job = new RecommendationNightlyJob(
+                candidateSyncService, similarProductCacheScheduler, personalizedRecommendationBatch,
+                liveRecommendationBatch);
+        doThrow(new IllegalStateException("db error")).when(personalizedRecommendationBatch).refreshAll();
+
+        job.run();
+
+        InOrder order = inOrder(personalizedRecommendationBatch, liveRecommendationBatch);
+        order.verify(personalizedRecommendationBatch).refreshAll();
+        order.verify(liveRecommendationBatch).refreshAll();
     }
 }

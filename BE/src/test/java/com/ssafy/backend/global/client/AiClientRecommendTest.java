@@ -10,6 +10,8 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServiceUnavailable;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
+import com.ssafy.backend.global.client.dto.PersonalizedLiveRecommendRequest;
+import com.ssafy.backend.global.client.dto.PersonalizedLiveRecommendResponse;
 import com.ssafy.backend.global.client.dto.PersonalizedRecommendRequest;
 import com.ssafy.backend.global.client.dto.PersonalizedRecommendResponse;
 import com.ssafy.backend.global.client.dto.RecommendCandidateSyncResponse;
@@ -100,6 +102,42 @@ class AiClientRecommendTest {
 
         assertThat(response.isNone()).isTrue();
         assertThat(response.items()).isEmpty();
+    }
+
+    @Test
+    void 라이브_추천_조회는_라이브와_편성_상품을_snake_case로_보내고_응답을_읽는다() {
+        server.expect(requestTo("http://ai.test/recommend/lives/personalized"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.signals[0].product_id").value(101))
+                .andExpect(jsonPath("$.signals[0].type").value("WISH"))
+                .andExpect(jsonPath("$.signals[0].occurred_at").value("2026-12-01T21:00:00+09:00"))
+                .andExpect(jsonPath("$.lives[0].live_id").value(7))
+                .andExpect(jsonPath("$.lives[0].product_ids", contains(33, 34, 35)))
+                .andExpect(jsonPath("$.k").value(30))
+                .andRespond(withSuccess("""
+                        {
+                          "strategy": "interaction",
+                          "items": [
+                            {"live_id": 7, "score": 0.91, "matched_product_id": 33,
+                             "anchor_product_id": 101, "anchor_type": "WISH"}
+                          ],
+                          "signal_coverage": {"received": 12, "embedded": 9},
+                          "lives_without_embedding": 2
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        OffsetDateTime occurredAt = OffsetDateTime.of(2026, 12, 1, 21, 0, 0, 0, ZoneOffset.ofHours(9));
+        PersonalizedLiveRecommendResponse response = aiClient.getPersonalizedLiveRecommendations(
+                new PersonalizedLiveRecommendRequest(
+                        List.of(new PersonalizedRecommendRequest.Signal(101L, "WISH", occurredAt)),
+                        List.of(new PersonalizedLiveRecommendRequest.Live(7L, List.of(33L, 34L, 35L))),
+                        30));
+
+        server.verify();
+        assertThat(response.isNone()).isFalse();
+        assertThat(response.items()).containsExactly(
+                new PersonalizedLiveRecommendResponse.Item(7L, 0.91, 33L, 101L, "WISH"));
+        assertThat(response.livesWithoutEmbedding()).isEqualTo(2);
     }
 
     @Test

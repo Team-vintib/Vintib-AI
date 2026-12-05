@@ -133,10 +133,10 @@ BE/
 │   │   ├── entity/
 │   │   ├── repository/
 │   │   └── dto/
-│   ├── home/                    # 홈/팔로잉 콘텐츠 조회 (HOME), 홈 개인화 추천 조회 (REC-001) — 정윤
-│   │   ├── controller/          # HomeController, FollowingController, HomeRecommendationController
-│   │   ├── service/             # HomeService·FollowingService(전 섹션 실데이터), HomeRecommendationService(개인화 캐시 → 관심사 → 인기 → 최신, AI 미호출), LiveCardAssembler·ProductCardAssembler(카드 조립 공유), CategoryTree(하위 카테고리 펼치기)
-│   │   ├── repository/          # HomeProductQueryRepository — 홈 전용 읽기 전용 상품 질의(추천 폴백·찜 포함)
+│   ├── home/                    # 홈/팔로잉 콘텐츠 조회 (HOME), 홈 개인화 상품·라이브 추천 조회 (REC-001) — 정윤
+│   │   ├── controller/          # HomeController, FollowingController, HomeRecommendationController, HomeLiveRecommendationController
+│   │   ├── service/             # HomeService·FollowingService(전 섹션 실데이터), HomeRecommendationService(개인화 캐시 → 관심사 → 인기 → 최신, AI 미호출), HomeLiveRecommendationService(라이브 개인화 캐시 → 팔로우 → 진행 중 → 예정, AI 미호출), LiveCardAssembler·ProductCardAssembler(카드 조립 공유), CategoryTree(하위 카테고리 펼치기)
+│   │   ├── repository/          # HomeProductQueryRepository — 홈 전용 읽기 전용 상품 질의(추천 폴백·찜 포함), HomeLiveQueryRepository — 팔로우한 판매자의 라이브 질의
 │   │   └── dto/response/        # 카드 DTO(HOME-001 소유. HOME-002·SEARCH가 재사용)
 │   ├── search/                  # 상품·라이브·회원 통합 검색 (SEARCH) — 정윤
 │   │   ├── controller/
@@ -208,10 +208,10 @@ BE/
 │   │   ├── entity/               # RefundRequest, RefundReason, RefundStatus
 │   │   ├── repository/           # RefundRequestRepository
 │   │   └── dto/
-│   ├── recommend/                # 개인화 추천 야간 배치·캐시 (REC-001, CH004)
-│   │   ├── service/              # RecommendationNightlyJob(03:00 단일 cron: 후보 동기화 → 유사 상품 캐시 → 개인화 캐시), RecommendCandidateSyncService, PersonalizedRecommendationBatch·CacheService, RecommendSignalCollector(구매·입찰·시착·찜 신호), ProductEmbeddingCleanupHook(상품 삭제 커밋 후 AI 임베딩 삭제)
-│   │   ├── entity/               # PersonalizedRecommendation(회원별 캐시), RecommendSignalType
-│   │   └── repository/           # PersonalizedRecommendationRepository, RecommendSignalQueryRepository — 네 도메인 신호 읽기 전용 질의
+│   ├── recommend/                # 개인화 상품·라이브 추천 배치·캐시 (REC-001, CH004·CH005)
+│   │   ├── service/              # RecommendationNightlyJob(03:00 단일 cron: 후보 동기화 → 유사 상품 캐시 → 개인화 캐시 → 라이브 추천 캐시), RecommendCandidateSyncService, PersonalizedRecommendationBatch·CacheService, RecommendSignalCollector(구매·입찰·시착·찜 신호), ProductEmbeddingCleanupHook(상품 삭제 커밋 후 AI 임베딩 삭제), LiveRecommendationBatch·CacheService(진행 중 + 7일 안 예정 라이브를 회원별로 점수화), LiveRecommendationRefreshScheduler(30분 주기, 전용 스레드)
+│   │   ├── entity/               # PersonalizedRecommendation·PersonalizedLiveRecommendation(회원별 캐시), RecommendSignalType
+│   │   └── repository/           # PersonalizedRecommendationRepository, PersonalizedLiveRecommendationRepository, RecommendSignalQueryRepository — 네 도메인 신호 읽기 전용 질의
 │   └── global/                  # 도메인 무관 공통 — BE 2인 공유
 │       ├── client/              # AiClient(Spring → FastAPI), DeliveryTrackingClient(deliveryapi.co.kr 배송 조회 웹훅), TossPaymentsClient(결제위젯 승인), GoogleOAuthClient(구글 로그인)
 │       ├── config/              # SecurityConfig, JpaAuditingConfig, AiClientConfig, S3Config, WebSocketConfig, SchedulingConfig, DeliveryApiConfig, TossPaymentsConfig, GoogleOAuthConfig
@@ -243,7 +243,7 @@ BE/
 - Access Token: 15분, Refresh Token: 14일(둘 다 서명 검증 + Refresh는 Redis 저장값과 대조)
 - 토큰 재발급: `POST /api/auth/reissue` (바디에 refreshToken)
 - 로그아웃: `POST /api/auth/logout` — Redis에 저장된 Refresh Token만 삭제(Access Token은 자연 만료까지 유효)
-- `/api/auth/signup`, `/api/auth/signin`, `/api/auth/reissue`, `/api/auth/email/**`, `/api/health`, `/api/home`, `/actuator/**`, swagger 경로는 인증 없이 접근 가능. 그 외 모든 API는 인증 필요. (`/api/home/following`·`/api/home/recommendations`는 정확 일치가 아니라 인증 필요)
+- `/api/auth/signup`, `/api/auth/signin`, `/api/auth/reissue`, `/api/auth/email/**`, `/api/health`, `/api/home`, `/actuator/**`, swagger 경로는 인증 없이 접근 가능. 그 외 모든 API는 인증 필요. (`/api/home/following`·`/api/home/recommendations`·`/api/home/live-recommendations`는 정확 일치가 아니라 인증 필요)
 - `GET /api/users/{userId}/followers`, `GET /api/users/{userId}/followings`(팔로워/팔로잉 목록, 공개 프로필)도 인증 없이 접근 가능하다. 같은 경로의 `POST`/`DELETE`(팔로우/해제)는 인증 필요.
 
 ## 공통 응답 규격
