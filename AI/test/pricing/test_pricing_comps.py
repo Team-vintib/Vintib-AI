@@ -642,6 +642,7 @@ def test_internal_text_uses_strict_key_first(monkeypatch):
     result = InternalTextCompsSource().fetch("q", product_id=1042, **_TEXT_QUERY_KWARGS)
 
     assert len(seen_keys) == 1  # 1차 키만으로 min_comps_for_pricing(3)를 채웠다 — 2차 조회 없음
+    assert result.match_level == "strict"
     assert len(result.items) == 3
     assert result.product_match_key == seen_keys[0]
 
@@ -663,6 +664,7 @@ def test_internal_text_falls_back_to_relaxed_key_when_strict_insufficient(monkey
     result = InternalTextCompsSource().fetch("q", product_id=1042, **_TEXT_QUERY_KWARGS)
 
     assert len(calls) == 2  # 1차 부족 → 2차(완화)로 재조회
+    assert result.match_level == "relaxed"
     assert len(result.items) == 3
     assert result.product_match_key == calls[0]  # 응답 키는 항상 1차(엄격)
 
@@ -732,7 +734,7 @@ class _FixedInternal:
         return self._result
 
 
-def _internal_fetch(count: int, *, key: str | None = "7:alpha:97"):
+def _internal_fetch(count: int, *, key: str | None = "7:alpha:97", match_level: str | None = None):
     from app.pricing.comps import CompsFetch
     from app.pricing.schemas import CompItem
 
@@ -743,6 +745,7 @@ def _internal_fetch(count: int, *, key: str | None = "7:alpha:97"):
         ],
         reason=None if count else ReasonCode.insufficient_comps,
         product_match_key=key,
+        match_level=match_level,
     )
 
 
@@ -874,6 +877,52 @@ def test_internal_ledger_treats_ledger_failure_as_no_evidence(monkeypatch):
 
     assert result.items == []
     assert result.reason == ReasonCode.insufficient_comps
+
+
+def test_internal_ledger_prefers_same_product_ledger_over_relaxed_internal(monkeypatch):
+    """내부 매물이 같은 브랜드·카테고리 수준뿐이면, 원장의 같은 상품 시세가 더 가까운 근거다."""
+    _use_ledger(monkeypatch, _ledger_index(("테스트브랜드 alpha", 30_000)))
+    internal = _internal_fetch(3, match_level="relaxed")
+
+    result = InternalLedgerCompsSource(internal=_FixedInternal(internal)).fetch(
+        "테스트브랜드 alpha", product_name="alpha", brand="테스트브랜드"
+    )
+
+    assert [item.source for item in result.items] == ["llm_web_search"]
+    assert result.product_match_key == "7:alpha:97"
+
+
+def test_internal_ledger_keeps_relaxed_internal_when_ledger_has_no_same_product(monkeypatch):
+    """원장에 브랜드·카테고리 시세만 있으면 같은 수준이다 — 내부 매물을 쓰고 그 사실을 알린다."""
+    rows = [("테스트브랜드 니트", price) for price in (20_000, 30_000, 40_000)]
+    _use_ledger(monkeypatch, _ledger_index(*rows))
+    internal = _internal_fetch(3, match_level="relaxed")
+
+    result = InternalLedgerCompsSource(internal=_FixedInternal(internal)).fetch(
+        "테스트브랜드 beta 니트",
+        product_name="beta",
+        brand="테스트브랜드",
+        category=GarmentCategory.top_knit,
+    )
+
+    assert [item.source for item in result.items] == ["internal_text"] * 3
+    assert "같은 브랜드·카테고리의 내부 매물" in result.notes[-1]
+
+
+def test_internal_ledger_skips_ledger_for_strict_internal(monkeypatch):
+    from app.pricing import ledger
+
+    def _must_not_read():
+        raise AssertionError("원장을 읽으면 안 된다")
+
+    monkeypatch.setattr(ledger, "get_index", _must_not_read)
+    internal = _internal_fetch(3, match_level="strict")
+
+    result = InternalLedgerCompsSource(internal=_FixedInternal(internal)).fetch(
+        "테스트브랜드 alpha", product_name="alpha", brand="테스트브랜드"
+    )
+
+    assert result is internal
 
 
 class _BrokenInternal:
