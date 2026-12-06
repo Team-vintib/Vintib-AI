@@ -33,9 +33,11 @@ import com.ssafy.backend.live.repository.LiveProductRepository;
 import com.ssafy.backend.live.repository.LiveRepository;
 import com.ssafy.backend.member.entity.Member;
 import com.ssafy.backend.member.repository.MemberRepository;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Pageable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,6 +53,9 @@ class AuctionServiceTest {
     private static final Long LIVE_ID = 101L;
     private static final Long PRODUCT_ID = 2001L;
     private static final Long AUCTION_ID = 301L;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @Mock
     private AuctionRepository auctionRepository;
@@ -98,7 +103,8 @@ class AuctionServiceTest {
                 productQueryPort,
                 productCommandPort,
                 pointCommandPort,
-                notificationCommandPort);
+                notificationCommandPort,
+                eventPublisher);
     }
 
     private Live 진행중인_라이브() {
@@ -381,6 +387,7 @@ class AuctionServiceTest {
         // 첫 입찰에는 풀어 줄 직전 최고 입찰자가 없다.
         verify(pointCommandPort, never()).releaseHoldForAuction(any());
         verify(pointCommandPort).holdForBid(OTHER_MEMBER_ID, AUCTION_ID, 9001L, 10_000L);
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(OTHER_MEMBER_ID));
     }
 
     @Test
@@ -419,6 +426,7 @@ class AuctionServiceTest {
         assertThatThrownBy(() -> auctionService.placeBid(OTHER_MEMBER_ID, AUCTION_ID, new BidRequest(10_000L)))
                 .isInstanceOf(CustomException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.AUCTION_NOT_ACTIVE);
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test

@@ -6,9 +6,15 @@ import com.ssafy.backend.global.client.dto.ChatAnswer;
 import com.ssafy.backend.global.client.dto.ChatAnswerListResponse;
 import com.ssafy.backend.global.client.dto.ModerateChatRequest;
 import com.ssafy.backend.global.client.dto.ModerateChatResponse;
+import com.ssafy.backend.global.client.dto.PersonalizedLiveRecommendRequest;
+import com.ssafy.backend.global.client.dto.PersonalizedLiveRecommendResponse;
+import com.ssafy.backend.global.client.dto.PersonalizedRecommendRequest;
+import com.ssafy.backend.global.client.dto.PersonalizedRecommendResponse;
 import com.ssafy.backend.global.client.dto.PricingEstimateJobRequest;
 import com.ssafy.backend.global.client.dto.ProductClassifyJobRequest;
 import com.ssafy.backend.global.client.dto.QualityInspectionJobRequest;
+import com.ssafy.backend.global.client.dto.RecommendCandidateSyncRequest;
+import com.ssafy.backend.global.client.dto.RecommendCandidateSyncResponse;
 import com.ssafy.backend.global.client.dto.RegistrationModelCutJobRequest;
 import com.ssafy.backend.global.client.dto.SeedChatDocumentRequest;
 import com.ssafy.backend.global.client.dto.SimilarProductAiResponse;
@@ -182,6 +188,58 @@ public class AiClient {
                 .uri("/recommend/products/{productId}/similar?k={k}", productId, k)
                 .retrieve()
                 .body(SimilarProductAiResponse.class);
+    }
+
+    /**
+     * {@code PUT /recommend/products/candidates} — 추천 후보 동기화(CH004). 보낸 id만 AI 추천
+     * 후보로 남는다(전체 교체). 유사 상품·개인화 조회가 이 후보 안에서만 고르므로, 야간 배치에서
+     * 두 캐시보다 먼저 부른다. 빈 목록은 AI가 422로 거절하니 호출하는 쪽이 거른다.
+     */
+    public RecommendCandidateSyncResponse syncRecommendCandidates(List<Long> productIds) {
+        return aiRestClient.put()
+                .uri("/recommend/products/candidates")
+                .body(new RecommendCandidateSyncRequest(productIds))
+                .retrieve()
+                .body(RecommendCandidateSyncResponse.class);
+    }
+
+    /**
+     * {@code POST /recommend/products/personalized} — 회원 1명의 개인화 추천 후보(CH004).
+     * 야간 배치({@code PersonalizedRecommendationCacheService})에서만 부른다 — 홈 조회 경로는
+     * 캐시만 읽는다. 신호의 {@code occurred_at}은 오프셋을 붙여 보내야 한다(없으면 AI가 UTC로 읽는다).
+     */
+    public PersonalizedRecommendResponse getPersonalizedRecommendations(PersonalizedRecommendRequest request) {
+        return aiRestClient.post()
+                .uri("/recommend/products/personalized")
+                .body(request)
+                .retrieve()
+                .body(PersonalizedRecommendResponse.class);
+    }
+
+    /**
+     * {@code POST /recommend/lives/personalized} — 회원 1명의 라이브 추천(CH005). 갱신 잡
+     * ({@code LiveRecommendationCacheService})에서만 부른다 — 홈 조회 경로는 캐시만 읽는다. 라이브는
+     * 1~200개, 라이브당 편성 상품은 1~100개여야 한다(벗어나면 AI가 422로 거절).
+     */
+    public PersonalizedLiveRecommendResponse getPersonalizedLiveRecommendations(
+            PersonalizedLiveRecommendRequest request) {
+        return aiRestClient.post()
+                .uri("/recommend/lives/personalized")
+                .body(request)
+                .retrieve()
+                .body(PersonalizedLiveRecommendResponse.class);
+    }
+
+    /**
+     * {@code DELETE /recommend/products/{productId}/embedding} — 삭제된 상품의 의류 임베딩과 추천
+     * 후보 행을 지운다(CH004 3단계, 요청 049 5번). 멱등이라 지울 게 없어도 204다. 상품 삭제 커밋 후
+     * {@code ProductEmbeddingCleanupHook}에서만 부른다.
+     */
+    public void deleteProductEmbedding(Long productId) {
+        aiRestClient.delete()
+                .uri("/recommend/products/{productId}/embedding", productId)
+                .retrieve()
+                .toBodilessEntity();
     }
 
     /**

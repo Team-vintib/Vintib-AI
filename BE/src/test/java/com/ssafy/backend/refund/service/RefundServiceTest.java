@@ -17,6 +17,7 @@ import com.ssafy.backend.order.entity.OrderStatus;
 import com.ssafy.backend.order.repository.OrderRepository;
 import com.ssafy.backend.point.service.PointService;
 import com.ssafy.backend.product.entity.Product;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import com.ssafy.backend.refund.dto.request.RefundCreateRequest;
 import com.ssafy.backend.refund.dto.request.RefundDecision;
 import com.ssafy.backend.refund.dto.request.RefundReviewRequest;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 @ExtendWith(MockitoExtension.class)
 class RefundServiceTest {
@@ -40,6 +42,9 @@ class RefundServiceTest {
     private static final Long SELLER_ID = 2L;
     private static final Long ORDER_ID = 10L;
     private static final Long REFUND_ID = 100L;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @Mock
     private RefundRequestRepository refundRequestRepository;
@@ -67,7 +72,8 @@ class RefundServiceTest {
     @BeforeEach
     void setUp() {
         refundService =
-                new RefundService(refundRequestRepository, orderRepository, pointService, notificationCommandPort);
+                new RefundService(
+                        refundRequestRepository, orderRepository, pointService, notificationCommandPort, eventPublisher);
     }
 
     private Order orderWith(OrderStatus status) {
@@ -160,6 +166,8 @@ class RefundServiceTest {
         // 승인 결과 알림은 pointService.refundOrder()(POINT_REFUNDED)가 이미 보낸다 — RefundService가
         // 직접 또 만들면 같은 이벤트에 알림이 두 번 생긴다.
         verify(notificationCommandPort, never()).notify(any(), any(), any(), any(), any(), any());
+        // 환불된 주문은 구매 신호에서 빠진다.
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(BUYER_ID));
     }
 
     @Test
@@ -181,6 +189,8 @@ class RefundServiceTest {
         verify(pointService, never()).refundOrder(any(), any(), any());
         verify(notificationCommandPort).notify(
                 eq(buyer), eq("REFUND_REJECTED"), any(), eq("하자를 확인할 수 없습니다."), eq("ORDER"), eq(order.getId()));
+        // 거절이면 주문이 그대로라 신호도 그대로다.
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test

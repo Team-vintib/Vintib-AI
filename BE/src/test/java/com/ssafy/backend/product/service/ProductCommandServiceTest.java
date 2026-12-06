@@ -29,6 +29,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
@@ -47,13 +48,17 @@ class ProductCommandServiceTest {
     private CategoryRepository categoryRepository;
 
     @Mock
+    private ApplicationEventPublisher eventPublisher;
+
+    @Mock
     private Member seller;
 
     private ProductCommandService productCommandService;
 
     @BeforeEach
     void setUp() {
-        productCommandService = new ProductCommandService(productRepository, memberRepository, categoryRepository);
+        productCommandService = new ProductCommandService(
+                productRepository, memberRepository, categoryRepository, eventPublisher);
     }
 
     @Test
@@ -486,11 +491,14 @@ class ProductCommandServiceTest {
     void 본인_상품을_삭제하면_소프트_삭제된다() {
         when(seller.getId()).thenReturn(SELLER_ID);
         Product product = Product.builder().seller(seller).title("빈티지 자켓").build();
+        ReflectionTestUtils.setField(product, "id", 1L);
         when(productRepository.findById(1L)).thenReturn(Optional.of(product));
 
         productCommandService.deleteProduct(SELLER_ID, 1L);
 
         assertThat(product.isDeleted()).isTrue();
+        // AI 추천 임베딩 삭제는 커밋 후 리스너 몫이다 — 서비스는 이벤트만 낸다(CH004 3단계).
+        verify(eventPublisher).publishEvent(new ProductDeletedEvent(1L));
     }
 
     @Test
@@ -501,6 +509,7 @@ class ProductCommandServiceTest {
 
         assertThatThrownBy(() -> productCommandService.deleteProduct(2L, 1L))
                 .isInstanceOf(CustomException.class);
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test

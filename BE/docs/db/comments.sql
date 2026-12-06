@@ -195,8 +195,22 @@ COMMENT ON COLUMN product_image.image_key IS 'S3 오브젝트 key(전체 URL 아
 COMMENT ON TABLE tryon_result IS 'AI 가상 시착 합성 결과물. 생성(POST) 자체는 AI 계약 확정 전이라 저장/조회/삭제만 다룬다.';
 COMMENT ON COLUMN tryon_result.member_id  IS '결과물 소유자. 본인만 조회 가능 (presigned GET URL).';
 COMMENT ON COLUMN tryon_result.product_id IS '합성에 사용된 상품.';
-COMMENT ON COLUMN tryon_result.image_key  IS 'S3 오브젝트 key(전체 URL 아님). private 버킷에 저장하며 조회 시 presigned GET URL을 매번 새로 발급한다.';
+COMMENT ON COLUMN tryon_result.image_key  IS 'S3 오브젝트 key(전체 URL 아님). 레거시 직접 저장 경로에서만 채운다. private 버킷에 저장하며 조회 시 presigned GET URL을 매번 새로 발급한다.';
+COMMENT ON COLUMN tryon_result.result_image_url IS 'AI job 경로의 결과 이미지 URL(AI 게이트웨이가 준 값 그대로). image_key 와 둘 중 하나만 채워진다.';
+COMMENT ON COLUMN tryon_result.job_id     IS 'AI 시착 job id. 완료 여부를 폴링할 때 쓴다.';
+COMMENT ON COLUMN tryon_result.status     IS 'PENDING → PROCESSING → SUCCESS/FAILED. 개인화 추천은 SUCCESS 만 시착 신호로 쓴다.';
+COMMENT ON COLUMN tryon_result.fit_title       IS '한 줄 핏 예상 제목. 실측이 부족하면 NULL.';
+COMMENT ON COLUMN tryon_result.fit_description IS '한 줄 핏 예상 설명. 실측이 부족하면 NULL.';
 COMMENT ON COLUMN tryon_result.deleted_at IS '사용자가 수동 삭제한 시각. 자동 만료 정책은 없다.';
+
+COMMENT ON TABLE personalized_recommendation IS '회원별 개인화 추천 캐시(REC-001). 야간 배치가 회원 단위로 교체하고 홈 추천이 읽는다. FK 없음 — 삭제 상품은 서빙 시점에 거른다.';
+COMMENT ON COLUMN personalized_recommendation.member_id  IS '추천받는 회원.';
+COMMENT ON COLUMN personalized_recommendation.product_id IS '추천 상품.';
+COMMENT ON COLUMN personalized_recommendation.score      IS 'AI 코사인 유사도. 참고용이며 순서는 rank 가 정한다.';
+COMMENT ON COLUMN personalized_recommendation.rank       IS '추천 순위. 0부터, AI 응답 순서 그대로.';
+COMMENT ON COLUMN personalized_recommendation.anchor_product_id IS '추천 근거 상품("입찰했던 ○○와 비슷한 상품").';
+COMMENT ON COLUMN personalized_recommendation.anchor_type IS '근거 신호 유형 PURCHASE/BID/TRYON/WISH. AI 값 그대로 담아 CHECK 를 걸지 않는다.';
+COMMENT ON COLUMN personalized_recommendation.computed_at IS '배치 계산 시각. 7일 지난 행은 배치 끝에 지운다.';
 
 COMMENT ON COLUMN live.title         IS '방송명. 통합 검색 대상 (SEARCH-001).';
 COMMENT ON COLUMN live.thumbnail_url IS '방송 썸네일 URL. 홈 목록에 노출된다.';

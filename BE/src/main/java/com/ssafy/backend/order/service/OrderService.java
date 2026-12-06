@@ -27,12 +27,14 @@ import com.ssafy.backend.order.repository.OrderShipmentRepository;
 import com.ssafy.backend.point.service.PointService;
 import com.ssafy.backend.product.entity.Product;
 import com.ssafy.backend.product.repository.ProductRepository;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -66,6 +68,7 @@ public class OrderService {
     private final PointService pointService;
     private final DeliveryTrackingClient deliveryTrackingClient;
     private final NotificationCommandPort notificationCommandPort;
+    private final ApplicationEventPublisher eventPublisher;
 
     /**
      * {@code role}로 구매자/판매자 관점을 구분해 본인 주문 목록을 최신순으로 조회한다.
@@ -110,6 +113,7 @@ public class OrderService {
 
         pointService.pay(buyerId, product.getPrice(), order.getId());
         product.markSold();
+        eventPublisher.publishEvent(new RecommendSignalChangedEvent(buyerId));
 
         notificationCommandPort.notify(
                 order.getSeller(),

@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import com.ssafy.backend.product.entity.SaleStatus;
 import com.ssafy.backend.product.repository.ProductRepository;
+import java.util.EnumSet;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -36,7 +37,7 @@ class SimilarProductCacheSchedulerTest {
     void 대상_상품마다_캐시_갱신을_호출한다() {
         setUp();
         when(productRepository.findIdsBySaleStatusIn(
-                        List.of(SaleStatus.ON_SALE, SaleStatus.AUCTION_SCHEDULED, SaleStatus.AUCTION_IN_PROGRESS)))
+                        EnumSet.of(SaleStatus.ON_SALE, SaleStatus.AUCTION_SCHEDULED, SaleStatus.AUCTION_IN_PROGRESS)))
                 .thenReturn(List.of(1L, 2L));
 
         scheduler.refreshAll();
@@ -49,7 +50,7 @@ class SimilarProductCacheSchedulerTest {
     void 한_상품이_실패해도_나머지_상품은_계속_갱신된다() {
         setUp();
         when(productRepository.findIdsBySaleStatusIn(
-                        List.of(SaleStatus.ON_SALE, SaleStatus.AUCTION_SCHEDULED, SaleStatus.AUCTION_IN_PROGRESS)))
+                        EnumSet.of(SaleStatus.ON_SALE, SaleStatus.AUCTION_SCHEDULED, SaleStatus.AUCTION_IN_PROGRESS)))
                 .thenReturn(List.of(1L, 2L));
         org.mockito.Mockito.doThrow(new RuntimeException("db error"))
                 .when(cacheService).refreshCache(eq(1L));

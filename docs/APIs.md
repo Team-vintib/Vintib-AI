@@ -215,3 +215,9 @@
 | :--- | :--- | :--- | :---: | :--- | :---: |
 | 홈 콘텐츠 조회 | GET | `/home` |  | HOME-001 | ✓ |
 | 팔로잉 콘텐츠 조회 | GET | `/home/following` | ✓ | HOME-002 | ✓ |
+| 홈 개인화 추천 조회 | GET | `/home/recommendations` | ✓ | REC-001 | ✓ |
+| 홈 개인화 라이브 추천 조회 | GET | `/home/live-recommendations` | ✓ | REC-001 | ✓ |
+
+> 홈 개인화 추천은 `size`(기본 8, 1~20)건의 `{product, reason}`을 준다. `product`는 홈 상품 카드와 같은 형태이고, `reason.type`은 `BID`/`PURCHASE`/`TRYON`/`WISH`(개인화, 앵커 상품 id·이름 포함) 또는 폴백 `INTEREST`/`POPULAR`/`LATEST`다. AI를 실시간으로 부르지 않는다(야간 배치 캐시).
+>
+> 홈 개인화 라이브 추천은 `size`(기본 8, 1~20)건의 `{live, reason}`을 준다. `live`는 홈 라이브 카드와 같은 형태다. `reason.type`은 `BID`/`PURCHASE`/`TRYON`/`WISH`(개인화) 또는 폴백 `FOLLOWING`/`LIVE_NOW`/`UPCOMING`이다. 개인화일 때 `reason.matchType`이 `EXACT`면 근거 상품(`anchorProductId`·`anchorProductName`) 그 자체가 그 방송에 편성된 것이고, `SIMILAR`면 비슷한 상품(`matchedProductId`·`matchedProductName`)이 편성된 것이다. 폴백이면 `matchType`과 상품 필드는 모두 `null`이다. 결과가 없으면 `items`는 빈 배열이다. AI를 실시간으로 부르지 않는다(야간 + 30분 주기 캐시). 홈 조회의 `liveNow`·`scheduledLives`는 그대로다.

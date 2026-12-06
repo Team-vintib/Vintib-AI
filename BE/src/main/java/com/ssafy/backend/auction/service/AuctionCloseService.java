@@ -14,10 +14,12 @@ import com.ssafy.backend.notification.port.NotificationCommandPort;
 import com.ssafy.backend.live.port.ProductQueryPort;
 import com.ssafy.backend.member.entity.Member;
 import com.ssafy.backend.member.repository.MemberRepository;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import java.time.LocalDateTime;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,6 +56,7 @@ public class AuctionCloseService {
     private final PointCommandPort pointCommandPort;
     private final OrderCommandPort orderCommandPort;
     private final NotificationCommandPort notificationCommandPort;
+    private final ApplicationEventPublisher eventPublisher;
 
     /**
      * 마감할 때가 된 경매 ID들. {@link AuctionCloseScheduler}가 이 목록을 받아
@@ -124,6 +127,8 @@ public class AuctionCloseService {
         // 주문을 먼저 만들어야 포인트 원장이 가리킬 주문 ID가 생긴다.
         Long orderId = orderCommandPort.createAuctionWinOrder(auction);
         pointCommandPort.convertHoldToPayment(auction.getId(), orderId);
+        // 낙찰자의 입찰 신호가 구매 신호로 바뀐다(CH006). 커밋 후 예약만 하므로 마감 스캐너가 밀리지 않는다.
+        eventPublisher.publishEvent(new RecommendSignalChangedEvent(auction.getWinnerId()));
 
         if (winner != null) {
             notificationCommandPort.notify(

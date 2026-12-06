@@ -45,10 +45,6 @@ public class SimilarProductQueryService {
     /** 응답 상한. 기존 {@code ProductQueryService.SIMILAR_PRODUCT_LIMIT}과 동일한 기준. */
     private static final int RESPONSE_LIMIT = 20;
 
-    // AI는 판매상태를 모른다 — 캐시된 후보든 SQL 폴백이든 항상 이 상태로 다시 걸러야 한다.
-    private static final List<SaleStatus> ELIGIBLE_STATUSES =
-            List.of(SaleStatus.ON_SALE, SaleStatus.AUCTION_SCHEDULED, SaleStatus.AUCTION_IN_PROGRESS);
-
     private final ProductRepository productRepository;
     private final SimilarProductCandidateRepository candidateRepository;
     private final ProductImageService productImageService;
@@ -101,7 +97,8 @@ public class SimilarProductQueryService {
         List<Product> live = new ArrayList<>();
         for (SimilarProductCandidate candidate : cached) {
             Product candidateProduct = productsById.get(candidate.getSimilarProductId());
-            if (candidateProduct != null && ELIGIBLE_STATUSES.contains(candidateProduct.getSaleStatus())) {
+            // AI는 판매상태를 모른다 — 캐시된 후보든 SQL 폴백이든 노출 상태로 다시 거른다.
+            if (candidateProduct != null && SaleStatus.LISTED.contains(candidateProduct.getSaleStatus())) {
                 live.add(candidateProduct);
             }
             if (live.size() >= RESPONSE_LIMIT) {
@@ -120,7 +117,7 @@ public class SimilarProductQueryService {
                         product.getCategoryId(), product.getId(), product.getBrand(),
                         PageRequest.of(0, RESPONSE_LIMIT))
                 .stream()
-                .filter(p -> ELIGIBLE_STATUSES.contains(p.getSaleStatus()))
+                .filter(p -> SaleStatus.LISTED.contains(p.getSaleStatus()))
                 .filter(p -> !excludeIds.contains(p.getId()))
                 .limit(limit)
                 .toList();

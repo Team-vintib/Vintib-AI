@@ -7,6 +7,7 @@ import com.ssafy.backend.order.entity.Order;
 import com.ssafy.backend.order.entity.OrderStatus;
 import com.ssafy.backend.order.repository.OrderRepository;
 import com.ssafy.backend.point.service.PointService;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import com.ssafy.backend.refund.dto.request.RefundCreateRequest;
 import com.ssafy.backend.refund.dto.request.RefundDecision;
 import com.ssafy.backend.refund.dto.request.RefundReviewRequest;
@@ -17,6 +18,7 @@ import com.ssafy.backend.refund.repository.RefundRequestRepository;
 import java.time.LocalDateTime;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,6 +37,7 @@ public class RefundService {
     private final OrderRepository orderRepository;
     private final PointService pointService;
     private final NotificationCommandPort notificationCommandPort;
+    private final ApplicationEventPublisher eventPublisher;
 
     /** 환불 요청(REFUND-001) — 구매자만, 환불 가능한 상태이고 진행 중인 요청이 없어야 한다. */
     @Transactional
@@ -103,6 +106,8 @@ public class RefundService {
             pointService.refundOrder(order.getBuyer().getId(), order.getOrderPrice(), order.getId());
             order.markRefunded();
             refund.approve(now);
+            // 환불된 주문은 구매 신호에서 빠진다(CH006).
+            eventPublisher.publishEvent(new RecommendSignalChangedEvent(order.getBuyer().getId()));
         } else {
             if (request.rejectionReason() == null || request.rejectionReason().isBlank()) {
                 throw new CustomException(ErrorCode.INVALID_INPUT_VALUE);

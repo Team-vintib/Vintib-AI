@@ -451,6 +451,49 @@
 
 ---
 
+### `personalized_live_recommendation`
+
+회원별 개인화 라이브 추천 캐시(REC-001, CH005). 갱신 잡(야간 03:00 + 30분 주기)이 회원 단위로 교체하고 홈 라이브 추천이 읽는다. FK 없음 — 종료·취소된 라이브와 삭제 상품은 서빙 시점에 거른다.
+
+| 컬럼 | 타입 | NULL | 기본값 | 키 | 설명 |
+| --- | --- | --- | --- | --- | --- |
+| `id` | `bigint` | NOT NULL |  | PK | PK. IDENTITY 자동 채번. |
+| `member_id` | `bigint` | NOT NULL |  |  | 추천받는 회원. |
+| `live_id` | `bigint` | NOT NULL |  |  | 추천 라이브. |
+| `score` | `double precision` | NOT NULL |  |  | AI 점수(편성 상품 점수 상위 3개 평균). 참고용이며 순서는 rank 가 정한다. |
+| `rank` | `integer` | NOT NULL |  |  | 추천 순위. 0부터, AI 응답 순서 그대로. |
+| `matched_product_id` | `bigint` |  |  |  | 그 라이브에서 회원 취향에 가장 잘 맞는 편성 상품. |
+| `anchor_product_id` | `bigint` |  |  |  | 추천 근거가 된 회원 신호 상품. matched_product_id 와 같으면 그 상품 자체가 편성된 방송이다. |
+| `anchor_type` | `varchar(16)` |  |  |  | 근거 신호 유형 PURCHASE/BID/TRYON/WISH. AI 값 그대로 담아 CHECK 를 걸지 않는다. |
+| `computed_at` | `timestamp without time zone` | NOT NULL |  |  | 갱신 잡 계산 시각. 7일 지난 행은 실행 끝에 지운다. |
+
+**인덱스**
+
+- `idx_personalized_live_recommendation_member_rank` — `CREATE INDEX idx_personalized_live_recommendation_member_rank ON public.personalized_live_recommendation USING btree (member_id, rank)`
+
+---
+
+### `personalized_recommendation`
+
+회원별 개인화 추천 캐시(REC-001). 야간 배치가 회원 단위로 교체하고 홈 추천이 읽는다. FK 없음 — 삭제 상품은 서빙 시점에 거른다.
+
+| 컬럼 | 타입 | NULL | 기본값 | 키 | 설명 |
+| --- | --- | --- | --- | --- | --- |
+| `id` | `bigint` | NOT NULL |  | PK | PK. IDENTITY 자동 채번. |
+| `member_id` | `bigint` | NOT NULL |  |  | 추천받는 회원. |
+| `product_id` | `bigint` | NOT NULL |  |  | 추천 상품. |
+| `score` | `double precision` | NOT NULL |  |  | AI 코사인 유사도. 참고용이며 순서는 rank 가 정한다. |
+| `rank` | `integer` | NOT NULL |  |  | 추천 순위. 0부터, AI 응답 순서 그대로. |
+| `anchor_product_id` | `bigint` |  |  |  | 추천 근거 상품("입찰했던 ○○와 비슷한 상품"). |
+| `anchor_type` | `varchar(16)` |  |  |  | 근거 신호 유형 PURCHASE/BID/TRYON/WISH. AI 값 그대로 담아 CHECK 를 걸지 않는다. |
+| `computed_at` | `timestamp without time zone` | NOT NULL |  |  | 배치 계산 시각. 7일 지난 행은 배치 끝에 지운다. |
+
+**인덱스**
+
+- `idx_personalized_recommendation_member_rank` — `CREATE INDEX idx_personalized_recommendation_member_rank ON public.personalized_recommendation USING btree (member_id, rank)`
+
+---
+
 ### `point_account`
 
 회원별 포인트 잔액. 기능정의서 §4.9 포인트 상태 6종을 "상태 컬럼"이 아니라 "잔액 버킷"으로 구현했다. 금액이 버킷 사이를 이동한다.
@@ -644,9 +687,18 @@ AI 가상 시착 합성 결과물. 생성(POST) 자체는 AI 계약 확정 전�
 | `id` | `bigint` | NOT NULL |  | PK | PK. IDENTITY 자동 채번. |
 | `member_id` | `bigint` | NOT NULL |  | FK→member | 결과물 소유자. 본인만 조회 가능 (presigned GET URL). |
 | `product_id` | `bigint` | NOT NULL |  | FK→product | 합성에 사용된 상품. |
-| `image_key` | `varchar(500)` | NOT NULL |  |  | S3 오브젝트 key(전체 URL 아님). private 버킷에 저장하며 조회 시 presigned GET URL을 매번 새로 발급한다. |
+| `image_key` | `varchar(500)` |  |  |  | S3 오브젝트 key(전체 URL 아님). 레거시 직접 저장 경로에서만 채운다. private 버킷에 저장하며 조회 시 presigned GET URL을 매번 새로 발급한다. |
+| `result_image_url` | `varchar(500)` |  |  |  | AI job 경로의 결과 이미지 URL(AI 게이트웨이가 준 값 그대로). image_key 와 둘 중 하나만 채워진다. |
+| `job_id` | `varchar(100)` |  |  |  | AI 시착 job id. 완료 여부를 폴링할 때 쓴다. |
+| `status` | `varchar(10)` | NOT NULL |  |  | PENDING → PROCESSING → SUCCESS/FAILED. 개인화 추천은 SUCCESS 만 시착 신호로 쓴다. |
+| `fit_title` | `varchar(100)` |  |  |  | 한 줄 핏 예상 제목. 실측이 부족하면 NULL. |
+| `fit_description` | `varchar(300)` |  |  |  | 한 줄 핏 예상 설명. 실측이 부족하면 NULL. |
 | `created_at` | `timestamptz` | NOT NULL | `now()` |  | 생성 시각. |
 | `deleted_at` | `timestamptz` |  |  |  | 사용자가 수동 삭제한 시각. 자동 만료 정책은 없다. |
+
+**CHECK 제약**
+
+- `ck_tryon_result_status` — `CHECK (((status)::text = ANY ((ARRAY['PENDING'::character varying, 'PROCESSING'::character varying, 'SUCCESS'::character varying, 'FAILED'::character varying])::text[])))`
 
 **인덱스**
 
