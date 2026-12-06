@@ -85,10 +85,11 @@ GMS 없이 도는 쪽으로 바꾸는 절차도 정리한다.
 가격 백엔드 전환을 다루는 운영 문서가 `AI/docs/`에 없다. 절차는 이 문서에 두고, `AI/.env.example`의
 `GMS_API_KEY` 주석에 이 문서를 가리키는 한 줄을 더한다.
 
-- `PRICING_COMPS_SOURCE`를 `internal_text`(CH030)로, `PRICING_ATTRIBUTE_EXTRACTOR`를 `regex`로 바꾼다.
+- `PRICING_COMPS_SOURCE`를 `internal_ledger`(CH043, 내부 매물 우선 + 원장 보충)로, `PRICING_ATTRIBUTE_EXTRACTOR`를 `regex`로 바꾼다.
+  원장을 적재하지 않았으면 `internal_text`(CH030)와 같은 결과가 나온다.
   둘 다 배포 환경변수라 코드 커밋이 필요 없다. 지금 운영 값이 무엇인지 먼저 확인한다.
 - `GMS_API_KEY`를 배포 환경에서 지운다.
-- 원장에 적재한 데이터를 시세 근거로 읽는 백엔드는 이 계획 범위 밖이다. CH016을 다시 열 때 정한다.
+- 원장에 적재한 데이터를 시세 근거로 읽는 백엔드는 CH043에서 만들었다(`internal_ledger`).
 
 ### 5. (선택) 히스토그램 스윕 판정 풀
 

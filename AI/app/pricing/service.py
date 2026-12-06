@@ -42,6 +42,9 @@ __all__ = ["PricingService", "CompsUnavailable", "get_pricing_service"]
 
 logger = logging.getLogger(__name__)
 
+# 관측 원장에 적재할 comps 백엔드. 실제 GMS 웹검색 결과만 쌓는다(CH043).
+_OBSERVATION_LOGGED_SOURCES = frozenset({registry.LEDGER_SOURCE_KEY})
+
 
 class PricingService:
     """comps 수집 → 가격 산정 → 결과 조립."""
@@ -86,6 +89,7 @@ class PricingService:
             product_name=request.product_name,
             brand=request.brand,
             category_id=request.category_id,
+            category=request.category,
         )
         self._log_observation(query, fetched.items)
         retail_items, retail_notes = (
@@ -166,14 +170,17 @@ class PricingService:
         return prices
 
     def _log_observation(self, query: str, items: list[CompItem]) -> None:
-        """실제 검색 결과를 관측 로그(CH017)에 적재한다. mock·internal_clip·internal은
-        GMS 웹검색 결과가 아니라 적재하지 않는다(`pricing_search_observation`은 실제 GMS
-        관측 원장이라 다른 출처가 섞이면 안 된다, CH020·CH024).
+        """실제 GMS 웹검색 결과만 관측 로그(CH017)에 적재한다.
+
+        `pricing_search_observation`은 실제 GMS 관측 원장이라 다른 출처가 섞이면 안 된다
+        (CH020·CH024). 그래서 건너뛸 백엔드가 아니라 **적재할 백엔드**를 정해 둔다(CH043) —
+        새 백엔드가 생겨도 저절로 적재되지 않는다. 특히 `internal_ledger`는 원장에서 읽은
+        매물을 돌려주므로, 다시 적재하면 같은 행이 계속 불어난다.
 
         **여기서 나는 예외는 가격 산정을 막지 않는다** — `_fetch_retail()`과 같은 계약이다.
         관측 로그는 캐시·사후 검수용 부가 기능일 뿐 가격 산정의 필수 입력이 아니다.
         """
-        if self._comps_source.key in {"mock", "internal_clip", "internal"} or not items:
+        if self._comps_source.key not in _OBSERVATION_LOGGED_SOURCES or not items:
             return
         try:
             store.save_observations(query, self._comps_source.key, items)
