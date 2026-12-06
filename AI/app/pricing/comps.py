@@ -531,7 +531,8 @@ class InternalLedgerCompsSource(CompsSource):
     이 값을 BE 상품의 `matchKey`로 저장한다.
 
     원장 조회가 실패하면(DB 오류 등) 원장에 근거가 없는 것과 같게 처리한다. 가격 산정 자체를
-    실패로 만들면 BE가 재시도한다.
+    실패로 만들면 BE가 재시도한다. 내부 매물 조회가 실패해도 같은 이유로 원장 조회로 넘어간다 —
+    이때 `product_match_key`는 비어 나간다.
     """
 
     key = "internal_ledger"
@@ -556,15 +557,21 @@ class InternalLedgerCompsSource(CompsSource):
         category_id: int | None = None,
         category: GarmentCategory | None = None,
     ) -> CompsFetch:
-        internal = self._internal.fetch(
-            query,
-            image_url=image_url,
-            product_id=product_id,
-            product_name=product_name,
-            brand=brand,
-            category_id=category_id,
-            category=category,
-        )
+        internal_failed = False
+        try:
+            internal = self._internal.fetch(
+                query,
+                image_url=image_url,
+                product_id=product_id,
+                product_name=product_name,
+                brand=brand,
+                category_id=category_id,
+                category=category,
+            )
+        except Exception:  # noqa: BLE001 — 내부 조회가 실패해도 원장 근거로 가격을 낼 수 있다
+            logger.exception("내부 매물 조회 실패, 원장만 조회한다 (query=%s)", query)
+            internal = CompsFetch(items=[])
+            internal_failed = True
         if len(internal.items) >= self._internal_min_comps:
             return internal
 
@@ -574,7 +581,13 @@ class InternalLedgerCompsSource(CompsSource):
         if found is None:
             return CompsFetch(
                 items=[],
-                notes=["내부 매물이 부족하고, 저장해 둔 웹 중고 시세에도 해당 상품이 없습니다."],
+                notes=[
+                    (
+                        "내부 매물을 조회하지 못했고, 저장해 둔 웹 중고 시세에도 해당 상품이 없습니다."
+                        if internal_failed
+                        else "내부 매물이 부족하고, 저장해 둔 웹 중고 시세에도 해당 상품이 없습니다."
+                    )
+                ],
                 reason=ReasonCode.insufficient_comps,
                 product_match_key=internal.product_match_key,
             )
@@ -606,10 +619,22 @@ class InternalLedgerCompsSource(CompsSource):
         product_queries = [query]
         if product_name:
             product_queries += [build_query(product_name, brand), product_name]
+        aliases = self._brand_aliases(product_name, brand)
+        grid_queries = (
+            [build_query(alias, None, category) for alias in aliases]
+            if category in _CATEGORY_TERMS
+            else []
+        )
+        # 이 브랜드의 브랜드×카테고리 검색어 전부. 상품명이 "브랜드 + 품목 단어"뿐이라 이 중
+        # 하나와 겹치면 같은 상품 시세로 쓰지 않는다(`ledger.lookup` 참고).
+        broad_queries = [
+            build_query(alias, None, each) for alias in aliases for each in _CATEGORY_TERMS
+        ]
         try:
             return ledger.lookup(
                 product_queries=list(dict.fromkeys(product_queries)),
-                grid_queries=self._grid_queries(product_name, brand, category),
+                grid_queries=grid_queries,
+                broad_queries=broad_queries,
                 limit=self._config["max_comps"],
             )
         except Exception:  # noqa: BLE001 — 원장 조회 실패가 job을 죽이면 안 된다
@@ -617,16 +642,11 @@ class InternalLedgerCompsSource(CompsSource):
             return None
 
     @staticmethod
-    def _grid_queries(
-        product_name: str | None, brand: str | None, category: GarmentCategory | None
-    ) -> list[str]:
-        """브랜드×카테고리 검색어 후보. 브랜드가 마스터로 해석되고 카테고리가 있을 때만 나온다.
+    def _brand_aliases(product_name: str | None, brand: str | None) -> list[str]:
+        """요청의 브랜드가 마스터로 해석되면 그 브랜드의 별칭(한글명·영문명)을 돌려준다.
 
-        수집 때 브랜드의 한글명·영문명 중 무엇으로 검색했는지 모르므로 별칭을 모두 시도한다.
+        수집 때 둘 중 무엇으로 검색했는지 모르므로 브랜드×카테고리 검색어는 별칭마다 만든다.
         """
-        if category is None or category not in _CATEGORY_TERMS:
-            return []
-
         from app.pricing import product_corpus
         from app.pricing.product_match import resolve_brand_id
 
@@ -636,8 +656,7 @@ class InternalLedgerCompsSource(CompsSource):
         )
         if brand_id is None:
             return []
-        aliases = sorted(alias for alias, mapped in alias_map.items() if mapped == brand_id)
-        return [build_query(alias, None, category) for alias in aliases]
+        return sorted(alias for alias, mapped in alias_map.items() if mapped == brand_id)
 
 
 def build_comps_source(key: str | None = None) -> CompsSource:

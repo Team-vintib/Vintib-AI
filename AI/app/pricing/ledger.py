@@ -138,6 +138,7 @@ def lookup(
     product_queries: Sequence[str],
     grid_queries: Sequence[str],
     limit: int,
+    broad_queries: Sequence[str] = (),
     now: datetime | None = None,
     index: LedgerIndex | None = None,
 ) -> LedgerLookup | None:
@@ -145,17 +146,27 @@ def lookup(
 
     `product_queries`는 같은 상품 수준의 후보(앞에 있을수록 구체적), `grid_queries`는
     브랜드×카테고리 수준의 후보다. 먼저 맞은 후보 하나의 묶음만 쓴다 — 여러 묶음을 합치지 않는다.
+
+    `broad_queries`는 이 브랜드로 만들 수 있는 모든 브랜드×카테고리 검색어다. 상품명이 브랜드와
+    품목 단어뿐이면 상품 후보의 토큰 집합이 이 중 하나와 같아진다. 그 묶음은 같은 상품의 시세가
+    아니라 브랜드·카테고리 시세이므로, 같은 상품 단계(1건 기준)에서 쓰지 않고 브랜드×카테고리
+    단계의 기준으로 본다.
     """
     resolved_index = index if index is not None else get_index()
     resolved_now = now or datetime.now(UTC)
     max_age_days = registry.LEDGER_MAX_AGE_DAYS
+    broad_keys = {query_key(query) for query in (*grid_queries, *broad_queries)}
 
+    deferred: list[str] = []
     for query in product_queries:
+        if query_key(query) in broad_keys:
+            deferred.append(query)
+            continue
         found = resolved_index.find(query, now=resolved_now, max_age_days=max_age_days, limit=limit)
         if found:
             return _to_lookup(found, "product")
 
-    for query in grid_queries:
+    for query in (*grid_queries, *deferred):
         found = resolved_index.find(query, now=resolved_now, max_age_days=max_age_days, limit=limit)
         if len(found) >= registry.LEDGER_GRID_MIN_COMPS:
             return _to_lookup(found, "brand_category")

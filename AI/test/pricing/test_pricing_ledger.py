@@ -162,6 +162,26 @@ def test_lookup_uses_grid_only_with_enough_rows():
     assert len(found.items) == 3
 
 
+def test_lookup_treats_broad_match_as_brand_category():
+    """상품 후보의 토큰 집합이 브랜드×카테고리 검색어와 같으면 같은 상품 단계에서 쓰지 않는다."""
+    thin = ledger.LedgerIndex([_obs("테스트브랜드 니트", price=10_000)])
+    enough = ledger.LedgerIndex(
+        [_obs("테스트브랜드 니트", price=p) for p in (10_000, 20_000, 30_000)]
+    )
+    kwargs = {
+        "product_queries": ["니트 테스트브랜드"],
+        "grid_queries": [],
+        "broad_queries": ["테스트브랜드 니트", "테스트브랜드 자켓"],
+        "limit": 10,
+        "now": _NOW,
+    }
+
+    assert ledger.lookup(index=thin, **kwargs) is None
+    found = ledger.lookup(index=enough, **kwargs)
+    assert found is not None
+    assert found.stage == "brand_category"
+
+
 def test_lookup_returns_none_when_nothing_matches():
     index = ledger.LedgerIndex([_obs("다른 상품")])
 

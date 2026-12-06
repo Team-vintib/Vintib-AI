@@ -876,5 +876,62 @@ def test_internal_ledger_treats_ledger_failure_as_no_evidence(monkeypatch):
     assert result.reason == ReasonCode.insufficient_comps
 
 
+class _BrokenInternal:
+    key = "internal_text"
+
+    def fetch(self, query, **kwargs):
+        raise RuntimeError("코퍼스 DB 연결 실패")
+
+
+def test_internal_ledger_uses_ledger_when_internal_lookup_fails(monkeypatch):
+    """내부 조회가 실패해도 원장에 근거가 있으면 가격을 낸다."""
+    _use_ledger(monkeypatch, _ledger_index(("테스트브랜드 alpha", 30_000)))
+
+    result = InternalLedgerCompsSource(internal=_BrokenInternal()).fetch(
+        "테스트브랜드 alpha", product_name="alpha", brand="테스트브랜드"
+    )
+
+    assert len(result.items) == 1
+    assert result.product_match_key is None
+
+
+def test_internal_ledger_reports_insufficient_when_both_lookups_fail(monkeypatch):
+    """둘 다 실패해도 예외를 올리지 않는다 — 실패로 만들면 BE가 재시도한다."""
+    _use_ledger(monkeypatch, _ledger_index())
+
+    result = InternalLedgerCompsSource(internal=_BrokenInternal()).fetch(
+        "테스트브랜드 alpha", product_name="alpha", brand="테스트브랜드"
+    )
+
+    assert result.items == []
+    assert result.reason == ReasonCode.insufficient_comps
+    assert "조회하지 못했고" in result.notes[0]
+
+
+def test_internal_ledger_does_not_price_generic_name_from_thin_grid(monkeypatch):
+    """상품명이 "브랜드 + 품목 단어"뿐이면 브랜드·카테고리 시세와 구분되지 않는다. 그 묶음은
+    1건 기준이 아니라 3건 기준으로 본다 — 요청에 카테고리가 없어도 마찬가지다."""
+    rows = [("테스트브랜드 니트", price) for price in (20_000, 30_000)]
+    _use_ledger(monkeypatch, _ledger_index(*rows))
+
+    result = InternalLedgerCompsSource(internal=_FixedInternal(_internal_fetch(0))).fetch(
+        "테스트브랜드 니트", product_name="테스트브랜드 니트", brand="테스트브랜드"
+    )
+
+    assert result.items == []
+
+
+def test_internal_ledger_labels_generic_name_match_as_brand_category(monkeypatch):
+    rows = [("테스트브랜드 니트", price) for price in (20_000, 30_000, 40_000)]
+    _use_ledger(monkeypatch, _ledger_index(*rows))
+
+    result = InternalLedgerCompsSource(internal=_FixedInternal(_internal_fetch(0))).fetch(
+        "테스트브랜드 니트", product_name="테스트브랜드 니트", brand="테스트브랜드"
+    )
+
+    assert len(result.items) == 3
+    assert "같은 브랜드·카테고리" in result.notes[0]
+
+
 def test_build_comps_source_knows_internal_ledger():
     assert isinstance(build_comps_source("internal_ledger"), InternalLedgerCompsSource)
