@@ -64,6 +64,13 @@ class UserTimeoutTracker:
         self._violations.clear()
         self._muted_until.clear()
 
+    def clear_live(self, live_id: int) -> None:
+        """방송 하나의 위반 기록과 음소거를 지운다(방송 종료 시, CH037 1-C)."""
+        prefix = f"{live_id}:"
+        for store in (self._violations, self._muted_until):
+            for key in [k for k in store if k.startswith(prefix)]:
+                del store[key]
+
     @staticmethod
     def _key(live_id: int, user_id: int) -> str:
         return f"{live_id}:{user_id}"

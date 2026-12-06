@@ -18,6 +18,7 @@ import json
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from app.core.config import settings
 from app.pricing import registry
@@ -32,8 +33,10 @@ __all__ = [
     "InternalTextCompsSource",
     "LlmWebSearchCompsSource",
     "MockCompsSource",
+    "build_comps_prompt",
     "build_comps_source",
     "build_query",
+    "parse_comps_response",
 ]
 
 # 카테고리를 쿼리에 붙일 때 쓰는 한국어 표기. enum 값을 그대로 넣으면 검색이 안 된다.
@@ -67,6 +70,9 @@ class CompsFetch:
     # 응답 스키마에 노출하려면 별도 승인이 필요하다.
     finish_reason: str | None = None  # Gemini candidates[0].finishReason. 네트워크 미접촉이면 None
     truncated: bool = False  # finish_reason이 MAX_TOKENS라 부분 복구했으면 True
+    # CH041 진단 필드(BE 미노출). 웹검색 매물을 무엇을 근거로 인정했는지 —
+    # "metadata"(groundingMetadata 있음) / "url"(메타데이터 없이 매물 URL로 인정) / None(그 외)
+    grounding_basis: str | None = None
     # CH030: `internal_text`가 계산한 "동일 상품" 1차(엄격) 매칭 키. `PricingResult.
     # product_match_key`로 그대로 노출된다 — BE 계약 필드라 다른 백엔드는 None으로 둔다.
     product_match_key: str | None = None
@@ -195,7 +201,7 @@ class LlmWebSearchCompsSource(CompsSource):
             response = gms.generate_content(
                 api_key=api_key,
                 model=model,
-                prompt=_comps_prompt(query),
+                prompt=build_comps_prompt(query),
                 timeout=self._config["timeout_seconds"],
                 max_output_tokens=self._config["max_output_tokens"],
             )
@@ -204,51 +210,7 @@ class LlmWebSearchCompsSource(CompsSource):
         return self._parse(response)
 
     def _parse(self, response: dict) -> CompsFetch:
-        candidates = response.get("candidates") or []
-        if not candidates:
-            return CompsFetch(
-                items=[],
-                notes=["응답에 candidates가 없습니다."],
-                reason=ReasonCode.no_search_performed,
-            )
-
-        finish_reason = candidates[0].get("finishReason") or None
-
-        grounding = candidates[0].get("groundingMetadata") or {}
-        searched = bool(grounding.get("groundingChunks") or grounding.get("webSearchQueries"))
-        if not searched:
-            # 그라운딩이 안 일어났다 — 검색 없이 지어낸 가격일 수 있으므로 응답을 통째로
-            # 버린다. 근거 없는 시세가 comps로 섞이는 것이 최악이다.
-            return CompsFetch(
-                items=[],
-                notes=["모델이 웹검색을 수행하지 않아 응답을 사용하지 않았습니다."],
-                reason=ReasonCode.no_search_performed,
-                finish_reason=finish_reason,
-            )
-
-        parts = candidates[0].get("content", {}).get("parts", [])
-        text = "".join(p.get("text", "") for p in parts)
-        rows, truncated = _extract_json_array_lenient(text)
-        if not rows:
-            return CompsFetch(
-                items=[],
-                notes=["검색 결과를 구조화하지 못했습니다."],
-                reason=ReasonCode.parse_failed,
-                finish_reason=finish_reason,
-            )
-
-        items = _rows_to_items(rows, self.key)[: self._config["max_comps"]]
-        if not items:
-            return CompsFetch(
-                items=[],
-                notes=["가격을 확인할 수 있는 매물이 없었습니다."],
-                reason=ReasonCode.insufficient_comps,
-                finish_reason=finish_reason,
-            )
-        notes = ["응답이 도중에 잘려 완결된 매물만 사용했습니다."] if truncated else []
-        return CompsFetch(
-            items=items, notes=notes, finish_reason=finish_reason, truncated=truncated
-        )
+        return parse_comps_response(response, source=self.key, max_comps=self._config["max_comps"])
 
 
 class InternalClipCompsSource(CompsSource):
@@ -559,6 +521,155 @@ def build_comps_source(key: str | None = None) -> CompsSource:
 # --- 파싱 (네트워크 없이 테스트되는 순수 함수들) ------------------------------
 
 
+def parse_comps_response(
+    response: dict, *, source: str = "llm_web_search", max_comps: int | None = None
+) -> CompsFetch:
+    """Gemini `generateContent` 원본 응답을 `CompsFetch`로 파싱한다(네트워크 없음).
+
+    `LlmWebSearchCompsSource`가 쓰는 파서 그대로다.
+    `scripts/capture_gms_data.py`·`import_gms_observations.py`가 같은 함수를 재사용한다.
+    `max_comps`가 None이면 자르지 않는다.
+
+    그라운딩 메타데이터(`groundingChunks`/`webSearchQueries`)가 있으면 매물을 그대로 쓴다.
+    없으면 응답을 바로 버리지 않고, 매물 URL이 검색 결과에서 왔다고 볼 수 있는 것만 남긴다
+    (CH041 — `_parse_without_grounding()` 참고).
+    """
+    candidates = response.get("candidates") or []
+    if not candidates:
+        return CompsFetch(
+            items=[],
+            notes=["응답에 candidates가 없습니다."],
+            reason=ReasonCode.no_search_performed,
+        )
+
+    finish_reason = candidates[0].get("finishReason") or None
+    parts = candidates[0].get("content", {}).get("parts", [])
+    text = "".join(p.get("text", "") for p in parts)
+
+    grounding = candidates[0].get("groundingMetadata") or {}
+    searched = bool(grounding.get("groundingChunks") or grounding.get("webSearchQueries"))
+    if not searched:
+        return _parse_without_grounding(
+            text, source=source, max_comps=max_comps, finish_reason=finish_reason
+        )
+
+    rows, truncated = _extract_json_array_lenient(text)
+    if not rows:
+        return CompsFetch(
+            items=[],
+            notes=["검색 결과를 구조화하지 못했습니다."],
+            reason=ReasonCode.parse_failed,
+            finish_reason=finish_reason,
+            grounding_basis="metadata",
+        )
+
+    items = _rows_to_items(rows, source)[:max_comps]
+    if not items:
+        return CompsFetch(
+            items=[],
+            notes=["가격을 확인할 수 있는 매물이 없었습니다."],
+            reason=ReasonCode.insufficient_comps,
+            finish_reason=finish_reason,
+            grounding_basis="metadata",
+        )
+    notes = [_TRUNCATED_NOTE] if truncated else []
+    return CompsFetch(
+        items=items,
+        notes=notes,
+        finish_reason=finish_reason,
+        truncated=truncated,
+        grounding_basis="metadata",
+    )
+
+
+_TRUNCATED_NOTE = "응답이 도중에 잘려 완결된 매물만 사용했습니다."
+
+# CH041: 그라운딩 메타데이터가 빠진 응답에서 매물을 인정하는 URL 규칙.
+# 2026-12-04 GMS 시험 수집에서 응답 19건 모두 groundingMetadata가 없었지만, 매물 URL은 실제
+# 중고거래 상세 주소이거나 구글 그라운딩 리다이렉트였다. 사이트 루트·브랜드 목록 페이지처럼
+# 어느 매물인지 특정할 수 없는 URL은 가격의 출처를 댈 수 없으므로 받지 않는다.
+_GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
+_GROUNDING_REDIRECT_PREFIX = "/grounding-api-redirect/"
+# 허용 도메인(그 도메인 또는 하위 도메인) → 매물 상세 경로. 표본에 나온 것은 fruitsfamily·
+# joongna·kream(루트만)뿐이고, 나머지 경로는 공개 URL 형식을 보고 정했다(실측 근거 없음).
+_LISTING_PATHS: dict[str, re.Pattern[str]] = {
+    "fruitsfamily.com": re.compile(r"/product/[^/]+(?:/[^/]+)*/?"),
+    "joongna.com": re.compile(r"/product/\d+/?"),
+    "bunjang.co.kr": re.compile(r"/products/\d+/?"),
+    "daangn.com": re.compile(r"/(?:kr/buy-sell/[^/]+|articles/\d+)/?"),
+    "kream.co.kr": re.compile(r"/products/\d+/?"),
+    "musinsa.com": re.compile(r"/products/\d+/?"),
+}
+
+
+def _parse_without_grounding(
+    text: str, *, source: str, max_comps: int | None, finish_reason: str | None
+) -> CompsFetch:
+    """그라운딩 메타데이터가 없는 응답. URL로 출처를 확인할 수 있는 매물만 받는다(CH041).
+
+    메타데이터가 없으면 검색을 했는지 알 수 없다. 그래서 매물 하나하나의 URL이 그라운딩
+    리다이렉트이거나 허용 중고거래 도메인의 매물 상세 페이지일 때만 인정한다. 한 응답 안에서
+    같은 URL을 쓴 매물은 처음 것만 받는다 — 가격이 다른 두 매물이 한 URL을 가리키면 적어도
+    하나는 근거가 없다. 남는 매물이 없으면 지금까지처럼 `NO_SEARCH_PERFORMED`로 버린다.
+    """
+    rows, truncated = _extract_json_array_lenient(text)
+    candidates = _rows_to_items(rows, source)
+    accepted: list[CompItem] = []
+    seen_urls: set[str] = set()
+    for item in candidates:
+        if item.url in seen_urls or not _is_traceable_listing_url(item.url):
+            continue
+        seen_urls.add(item.url)
+        accepted.append(item)
+
+    if not accepted:
+        note = (
+            "검색 메타데이터가 없고 매물 URL도 확인할 수 없어 응답을 사용하지 않았습니다."
+            if candidates
+            else "검색 메타데이터가 없고 가격을 확인할 수 있는 매물도 없어 응답을 사용하지 않았습니다."
+        )
+        return CompsFetch(
+            items=[],
+            notes=[note],
+            reason=ReasonCode.no_search_performed,
+            finish_reason=finish_reason,
+        )
+
+    items = accepted[:max_comps]
+    excluded = len(candidates) - len(accepted)
+    notes = [
+        f"검색 메타데이터가 없어 매물 URL을 근거로 {len(items)}건을 인정했습니다"
+        f"({excluded}건 제외)."
+    ]
+    if truncated:
+        notes.append(_TRUNCATED_NOTE)
+    return CompsFetch(
+        items=items,
+        notes=notes,
+        finish_reason=finish_reason,
+        truncated=truncated,
+        grounding_basis="url",
+    )
+
+
+def _is_traceable_listing_url(url: str) -> bool:
+    """매물 URL이 그라운딩 리다이렉트이거나 허용 도메인의 매물 상세 경로인가."""
+    try:
+        parsed = urlparse(url.strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    if parsed.scheme != "https":
+        return False
+    if host == _GROUNDING_REDIRECT_HOST:
+        token = parsed.path.removeprefix(_GROUNDING_REDIRECT_PREFIX)
+        return parsed.path.startswith(_GROUNDING_REDIRECT_PREFIX) and bool(token.strip("/"))
+    for domain, listing_path in _LISTING_PATHS.items():
+        if host == domain or host.endswith("." + domain):
+            return listing_path.fullmatch(parsed.path) is not None
+    return False
+
+
 # 프롬프트 안 예시 하나(few-shot) — quality_vlm/prompts.py(CH019)가 실측으로 확인한 것과
 # 같은 문제(지시문만 있으면 모델이 경계 판단을 지어냄)에 대한 같은 처방이다. 브랜드가 한글로만
 # 주어져도 모델이 영문 표기까지 스스로 고려하게 만드는 것도 이 예시가 보여준다 — 국내 중고
@@ -572,7 +683,8 @@ _COMPS_FEW_SHOT_ANSWER = (
 )
 
 
-def _comps_prompt(query: str) -> str:
+def build_comps_prompt(query: str) -> str:
+    """검색 쿼리 → 웹검색 프롬프트. `LlmWebSearchCompsSource`가 쓰는 것 그대로(공개)."""
     return (
         "너는 중고거래 시세 조사원이다. **목적은 이 상품과 동일한 상품(같은 브랜드 + 같은 "
         "모델/디자인)의 실제 거래가를 찾는 것**이다 — 브랜드나 모델이 다르면 카테고리가 같아도"

@@ -171,7 +171,7 @@ _NORMAL_LABELS = frozenset({"clean", "none", "default", "ok_sen", "label_0", "no
 
 
 class HuggingFaceClassifier(AbuseClassifier):
-    """HF 시퀀스 분류기 어댑터. transformers/torch는 `requirements-pipeline.txt`(CI 미설치).
+    """HF 시퀀스 분류기 어댑터. transformers/torch는 `requirements.txt`(CH030, CPU wheel).
 
     multi-label(sigmoid, 예: kor_unsmile)과 single-label(softmax, 예: beep-KcELECTRA)을
     `model.config.problem_type`으로 분기해서 "정상이 아닌 라벨의 최대 확률"을 점수로 쓴다.
@@ -240,9 +240,11 @@ _MODEL_MIN_LENGTH = (
 # 은근한 모욕인 "저 사람은 옷 고르는 안목이 부족한 편이다"도 0.8115로 점수가 거의 같아서
 # 임계값 조정으로는 구분이 안 된다(임계값을 올리면 이것도 같이 놓친다) -- 그래서 임계값
 # 대신 이 문장들이 안전하다고 알려진 패턴 자체를 화이트리스트로 우회시킨다.
-# 알려진 한계(사용자 확인 후 채택): 이 패턴을 흉내 낸 모욕("그렇게 못생겼나요?", "그만 좀
-# 죽어주세요")은 사전에도 안 걸리고 이 화이트리스트에도 걸려서 빠져나갈 수 있다 -- 새 우회
-# 패턴이 발견되면 여기 추가하는 식으로 계속 다듬어야 한다(whack-a-mole, 근본 해결 아님).
+# 알려진 한계(사용자 확인 후 채택): 이 패턴을 흉내 낸 모욕("그렇게 못생겼나요?")은 사전에도
+# 안 걸리고 이 화이트리스트에도 걸려서 빠져나갈 수 있다 -- 새 우회 패턴이 발견되면 여기 추가하는
+# 식으로 계속 다듬어야 한다(whack-a-mole, 근본 해결 아님). "그만 좀 죽어주세요"도 같은 예로
+# 적혀 있었지만 관리 요청 정규식에는 걸리지 않아 모델로 간다(CH037 1-A에서 확인). 이 사례들은
+# `eval_dataset.build_set_d()`에 고정해 두었다.
 _SAFE_QUESTION_SUFFIX_PATTERN = re.compile(r"(나요|까요)$")
 _SAFE_MODERATION_REQUEST_PATTERN = re.compile(
     r"(그만좀?(해주세요|하세요)|도배하지(말아주세요|마세요)|광고(그만하세요|하지마세요)|조용히좀?해주세요)"

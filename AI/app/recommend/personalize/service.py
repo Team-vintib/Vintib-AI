@@ -1,194 +1,176 @@
-"""개인화 상품 추천 서빙 로직.
+"""개인화 상품 추천 서비스 — 저장소 조회와 `profile.py`를 잇는 조율만 한다.
 
-브랜드 그래프(001)와 달리 유저별 취향 벡터가 요청마다 달라져 **완전 사전계산이 불가**하다.
-오프라인은 아이템 임베딩 캐시까지만(catalog.py), 취향 집계·후보 필터·코사인 재정렬·폴백은
-요청 시점에 온라인으로 계산한다. 서빙 경로는 표준 라이브러리 + numpy(경량)만 쓴다.
+흐름: 신호 가중치 → 신호 상품 임베딩 다건 조회 → 관심사 묶음 → 묶음별 벡터 최근접 → 병합.
+라이브 추천(`recommend_lives`)은 신호 상품과 편성 상품의 임베딩을 한 번에 조회해 라이브별 점수를
+낸다. 벡터 검색도 후보 테이블도 쓰지 않는다. 방송 상태·본인 방송 제외·폴백은 BE 몫이다.
+AI는 무상태다. 회원 식별자도 판매상태도 모르고, "이 신호와 벡터 공간에서 가까운 후보 상품"만
+답한다. 판매상태 재확인·본인 상품·판매자 다양성·폴백은 BE 몫이다(`docs/plans/BE/CH004-home-recommend.md`).
 
-콜드스타트 티어(요청 신호에 따라 자동 선택, 응답 strategy로 노출):
-    T0 popularity  — 신호 없음/익명 → view_count 인기순. personalized=False.
-    T1 onboarding  — 관심 카테고리/브랜드 → 프로토타입 벡터 코사인 + 인기순 백필. personalized=True.
-    T2 interaction — 찜/구매 상호작용 → 취향 벡터(상호작용 아이템 평균) 코사인. personalized=True.
+저장소 함수는 주입받는다. 테스트는 가짜로 갈아끼우고, 운영은 `embedding_store`를 쓴다.
+벡터 DB 예외는 `VectorStoreUnavailable`로 바꿔 올리고 라우터가 503으로 매핑한다.
 
-설계: .claude/plans/ai/002-personalized-recommendation-mvp.md
+설계: `docs/plans/AI/CH035-personalized-rec-clip.md`, `docs/plans/AI/CH043-live-recommend.md`
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
+from datetime import UTC, datetime
 from functools import lru_cache
 
-import numpy as np
+from sqlalchemy.exc import SQLAlchemyError
 
-from app.recommend.personalize.catalog import (
-    Catalog,
-    CatalogItem,
-    CatalogNotReady,
-    get_catalog,
-)
+from app.recommend.personalize import embedding_store, profile
 from app.recommend.personalize.schemas import (
-    ProductCard,
-    RecommendResponse,
+    CandidateSyncResponse,
+    LivePersonalizedItem,
+    LivePersonalizedRequest,
+    LivePersonalizedResponse,
+    PersonalizedItem,
+    PersonalizedRequest,
+    PersonalizedResponse,
+    SignalCoverage,
+    SignalType,
     Strategy,
 )
-from app.recommend.personalize.signals import (
-    MockSignalProvider,
-    SignalProvider,
-    UserSignals,
-)
 
-# CatalogNotReady 를 라우터가 import 하기 쉽도록 재노출(503 매핑용).
-__all__ = ["PersonalizeService", "CatalogNotReady", "get_personalize_service"]
+FetchEmbeddings = Callable[[Iterable[int]], dict[int, Sequence[float]]]
+FindNearest = Callable[..., Sequence[embedding_store.NearestGarment]]
+SyncCandidates = Callable[[Iterable[int]], embedding_store.CandidateSyncResult]
+DeleteEmbedding = Callable[[int], bool]
+
+
+class VectorStoreUnavailable(Exception):
+    """벡터 DB(`postgres-vector`) 왕복 실패. 라우터가 503으로 바꾼다."""
 
 
 class PersonalizeService:
-    """카탈로그(아이템 벡터)와 유저 신호를 받아 티어별 랭킹을 계산한다."""
-
     def __init__(
         self,
-        catalog_loader: Callable[[], Catalog],
-        signal_provider: SignalProvider,
+        fetch_embeddings: FetchEmbeddings = embedding_store.fetch_garment_embeddings,
+        find_nearest: FindNearest = embedding_store.find_nearest,
+        sync_candidates: SyncCandidates = embedding_store.sync_candidates,
+        delete_embedding: DeleteEmbedding = embedding_store.delete_product_embedding,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self._catalog_loader = catalog_loader
-        self._signal_provider = signal_provider
+        self._fetch_embeddings = fetch_embeddings
+        self._find_nearest = find_nearest
+        self._sync_candidates = sync_candidates
+        self._delete_embedding = delete_embedding
+        self._clock = clock
 
-    def recommend(
-        self,
-        user_id: int | None,
-        category_id: int | None,
-        brand_id: int | None,
-        page: int,
-        size: int,
-    ) -> RecommendResponse:
-        catalog = self._catalog_loader()  # 실패 시 CatalogNotReady → 라우터 503
-        signals = self._signal_provider.get_signals(user_id)
-        candidates = self._filter_candidates(catalog, category_id, brand_id)
+    def recommend(self, request: PersonalizedRequest) -> PersonalizedResponse:
+        signals = [
+            profile.Signal(product_id=s.product_id, type=s.type.value, occurred_at=s.occurred_at)
+            for s in request.signals
+        ]
+        weighted = profile.weigh_signals(signals, now=self._clock())
+        signal_ids = [ws.product_id for ws in weighted]
 
-        if not candidates:
-            return RecommendResponse(
-                strategy=Strategy.popularity,
-                personalized=False,
-                page=page,
-                size=size,
-                total=0,
+        vectors = self._call(self._fetch_embeddings, signal_ids) if signal_ids else {}
+        coverage = SignalCoverage(
+            received=len(signal_ids), embedded=sum(1 for pid in signal_ids if pid in vectors)
+        )
+        clusters = profile.build_clusters(weighted, vectors)
+        if not clusters:
+            return PersonalizedResponse(strategy=Strategy.none, items=[], signal_coverage=coverage)
+
+        # 신호로 보낸 상품은 임베딩 유무와 관계없이 결과에서 뺀다.
+        exclude = set(request.exclude_product_ids) | set(signal_ids)
+        neighbors = [
+            [
+                profile.Neighbor(product_id=m.product_id, score=m.score, embedding=m.embedding)
+                for m in self._call(
+                    self._find_nearest,
+                    cluster.centroid.tolist(),
+                    request.k,
+                    exclude_product_ids=sorted(exclude),
+                    min_score=profile.MIN_SCORE,
+                )
+            ]
+            for cluster in clusters
+        ]
+        ranked = profile.merge(clusters, neighbors, request.k, exclude_product_ids=exclude)
+        items = [
+            PersonalizedItem(
+                product_id=r.product_id,
+                score=round(r.score, 4),
+                anchor_product_id=r.anchor_product_id,
+                anchor_type=SignalType(r.anchor_type),
+            )
+            for r in ranked
+        ]
+        return PersonalizedResponse(
+            strategy=Strategy.interaction, items=items, signal_coverage=coverage
+        )
+
+    def recommend_lives(self, request: LivePersonalizedRequest) -> LivePersonalizedResponse:
+        signals = [
+            profile.Signal(product_id=s.product_id, type=s.type.value, occurred_at=s.occurred_at)
+            for s in request.signals
+        ]
+        weighted = profile.weigh_signals(signals, now=self._clock())
+        signal_ids = [ws.product_id for ws in weighted]
+        if not signal_ids:
+            return LivePersonalizedResponse(
+                strategy=Strategy.none,
                 items=[],
+                signal_coverage=SignalCoverage(received=0, embedded=0),
+                lives_without_embedding=0,
             )
 
-        strategy, personalized, ranked = self._rank(catalog, candidates, signals)
-        total = len(ranked)
-        start = (page - 1) * size
-        page_slice = ranked[start : start + size]
-        items = [self._to_card(catalog.items[idx], score) for idx, score in page_slice]
-        return RecommendResponse(
+        lineup_ids = {pid for live in request.lives for pid in live.product_ids}
+        vectors = self._call(self._fetch_embeddings, sorted(lineup_ids | set(signal_ids)))
+        coverage = SignalCoverage(
+            received=len(signal_ids), embedded=sum(1 for pid in signal_ids if pid in vectors)
+        )
+        clusters = profile.build_clusters(weighted, vectors)
+        lives = [
+            profile.LiveLineup(live_id=live.live_id, product_ids=live.product_ids)
+            for live in request.lives
+        ]
+        ranked = profile.score_lives(clusters, weighted, lives, vectors, request.k)
+        items = [
+            LivePersonalizedItem(
+                live_id=r.live_id,
+                score=round(r.score, 4),
+                matched_product_id=r.matched_product_id,
+                anchor_product_id=r.anchor_product_id,
+                anchor_type=SignalType(r.anchor_type),
+            )
+            for r in ranked
+        ]
+        # 신호 상품에 임베딩이 없어도, 그 상품 자체가 편성된 라이브는 추천할 수 있다.
+        strategy = Strategy.interaction if clusters or items else Strategy.none
+        without_embedding = sum(
+            1 for live in request.lives if not any(pid in vectors for pid in live.product_ids)
+        )
+        return LivePersonalizedResponse(
             strategy=strategy,
-            personalized=personalized,
-            page=page,
-            size=size,
-            total=total,
             items=items,
+            signal_coverage=coverage,
+            lives_without_embedding=without_embedding if strategy is Strategy.interaction else 0,
         )
 
-    # -- 후보 필터 --------------------------------------------------------
-    def _filter_candidates(
-        self, catalog: Catalog, category_id: int | None, brand_id: int | None
-    ) -> list[int]:
-        """가시성 + 카테고리/브랜드 필터를 통과한 아이템 인덱스 목록."""
-        result: list[int] = []
-        for idx, item in enumerate(catalog.items):
-            if not item.is_visible:
-                continue
-            if category_id is not None and item.category_id != category_id:
-                continue
-            if brand_id is not None and item.brand_id != brand_id:
-                continue
-            result.append(idx)
-        return result
-
-    # -- 티어 선택 + 랭킹 -------------------------------------------------
-    def _rank(
-        self, catalog: Catalog, candidates: list[int], signals: UserSignals
-    ) -> tuple[Strategy, bool, list[tuple[int, float]]]:
-        interaction_indices = [
-            i for pid in signals.interaction_product_ids if (i := catalog.index_of(pid)) is not None
-        ]
-        if interaction_indices:
-            taste = self._mean_vector(catalog, interaction_indices)
-            ranked = self._cosine_rank(catalog, candidates, taste)
-            return Strategy.interaction, True, ranked
-
-        if signals.interest_category_ids or signals.interest_brand_ids:
-            ranked = self._onboarding_rank(catalog, candidates, signals)
-            return Strategy.onboarding, True, ranked
-
-        return Strategy.popularity, False, self._popularity_rank(catalog, candidates)
-
-    def _onboarding_rank(
-        self, catalog: Catalog, candidates: list[int], signals: UserSignals
-    ) -> list[tuple[int, float]]:
-        """관심 카테고리/브랜드 매칭 후보는 프로토타입 코사인, 나머지는 인기순 백필."""
-        interest_categories = set(signals.interest_category_ids)
-        interest_brands = set(signals.interest_brand_ids)
-        matched = [
-            idx
-            for idx in candidates
-            if catalog.items[idx].category_id in interest_categories
-            or catalog.items[idx].brand_id in interest_brands
-        ]
-        matched_set = set(matched)
-        rest = [idx for idx in candidates if idx not in matched_set]
-
-        matched_ranked: list[tuple[int, float]] = []
-        if matched:
-            prototype = self._mean_vector(catalog, matched)
-            matched_ranked = self._cosine_rank(catalog, matched, prototype)
-        return matched_ranked + self._popularity_rank(catalog, rest)
-
-    def _popularity_rank(self, catalog: Catalog, indices: list[int]) -> list[tuple[int, float]]:
-        """view_count 내림차순 + view_count/max_view 정규화 점수."""
-        if not indices:
-            return []
-        max_view = max(catalog.items[i].view_count for i in indices)
-        scored = [
-            (idx, (catalog.items[idx].view_count / max_view) if max_view > 0 else 0.0)
-            for idx in indices
-        ]
-        # 동점은 원래 순서(카탈로그 인덱스) 유지 — 결정적 정렬.
-        scored.sort(key=lambda pair: pair[1], reverse=True)
-        return scored
-
-    # -- 벡터 유틸 --------------------------------------------------------
-    def _mean_vector(self, catalog: Catalog, indices: list[int]) -> np.ndarray:
-        mean = catalog.vectors[indices].mean(axis=0)
-        norm = np.linalg.norm(mean)
-        return mean if norm == 0.0 else mean / norm
-
-    def _cosine_rank(
-        self, catalog: Catalog, indices: list[int], query: np.ndarray
-    ) -> list[tuple[int, float]]:
-        """query 와 후보 벡터의 코사인 내림차순(벡터는 이미 L2 정규화 → 내적=코사인)."""
-        idx_arr = np.asarray(indices)
-        sims = catalog.vectors[idx_arr] @ query
-        order = np.argsort(-sims, kind="stable")
-        return [(int(idx_arr[o]), float(sims[o])) for o in order]
-
-    # -- 응답 변환 --------------------------------------------------------
-    def _to_card(self, item: CatalogItem, score: float) -> ProductCard:
-        return ProductCard(
-            product_id=item.product_id,
-            title=item.title,
-            thumbnail=item.thumbnail,
-            price=item.price,
-            brand=item.brand,
-            sale_type=item.sale_type,
-            sale_status=item.sale_status,
-            score=round(score, 4),
+    def sync_candidates(self, product_ids: Iterable[int]) -> CandidateSyncResponse:
+        result = self._call(self._sync_candidates, product_ids)
+        return CandidateSyncResponse(
+            candidates=result.candidates, without_embedding=result.without_embedding
         )
+
+    def delete_embedding(self, product_id: int) -> bool:
+        """상품 임베딩·후보 행을 지운다. 지운 임베딩이 있었는지를 돌려준다(없어도 정상)."""
+        return self._call(self._delete_embedding, product_id)
+
+    @staticmethod
+    def _call(func, *args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except SQLAlchemyError as exc:
+            raise VectorStoreUnavailable(str(exc)) from exc
 
 
 @lru_cache
 def get_personalize_service() -> PersonalizeService:
-    """FastAPI 의존성 주입용 서비스 프로바이더(싱글턴).
-
-    MVP 기본은 목업 신호(MockSignalProvider). 실 신호 API가 생기면 signals.py의
-    StubSignalProvider(또는 실 구현)로 교체한다.
-    """
-    return PersonalizeService(catalog_loader=get_catalog, signal_provider=MockSignalProvider())
+    """FastAPI 의존성 주입용 싱글턴. 테스트는 `app.dependency_overrides`로 교체한다."""
+    return PersonalizeService()
