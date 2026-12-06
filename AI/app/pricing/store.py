@@ -30,7 +30,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from app.core.db import get_vector_engine
 from app.pricing.schemas import CompItem
 
-__all__ = ["fetch_recent", "init_schema", "save_observations"]
+__all__ = ["Observation", "fetch_by_source", "fetch_recent", "init_schema", "save_observations"]
 
 
 class Base(DeclarativeBase):
@@ -61,6 +61,7 @@ class Observation:
 
     item: CompItem
     fetched_at: datetime
+    query: str = ""  # 이 매물을 얻은 검색어. 원장을 검색어로 색인할 때 쓴다(CH043)
 
 
 def init_schema() -> None:
@@ -116,17 +117,36 @@ def fetch_recent(query: str, *, limit: int = 50) -> list[Observation]:
             )
             .limit(limit)
         ).scalars()
-        return [
-            Observation(
-                item=CompItem(
-                    title=row.title,
-                    price=row.price,
-                    source=row.source,
-                    url=row.url,
-                    listed_at=row.listed_at,
-                    is_used=row.is_used,
-                ),
-                fetched_at=row.fetched_at,
+        return [_to_observation(row) for row in rows]
+
+
+def fetch_by_source(source: str) -> list[Observation]:
+    """이 출처로 적재된 관측을 전부 최신순으로 가져온다(CH043).
+
+    원장을 시세 근거로 읽는 쪽(`ledger.py`)이 한 번에 읽어 메모리에 색인을 만든다. 출처로
+    거르는 이유는 원장에 GMS 웹검색이 아닌 행이 섞여 있을 수 있어서다.
+    """
+    with Session(get_vector_engine()) as session:
+        rows = session.execute(
+            select(PricingSearchObservation)
+            .where(PricingSearchObservation.source == source)
+            .order_by(
+                PricingSearchObservation.fetched_at.desc(), PricingSearchObservation.id.desc()
             )
-            for row in rows
-        ]
+        ).scalars()
+        return [_to_observation(row) for row in rows]
+
+
+def _to_observation(row: PricingSearchObservation) -> Observation:
+    return Observation(
+        item=CompItem(
+            title=row.title,
+            price=row.price,
+            source=row.source,
+            url=row.url,
+            listed_at=row.listed_at,
+            is_used=row.is_used,
+        ),
+        fetched_at=row.fetched_at,
+        query=row.query,
+    )

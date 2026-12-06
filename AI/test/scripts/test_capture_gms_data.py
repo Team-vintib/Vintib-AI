@@ -59,14 +59,14 @@ class FakeGms:
         }
 
 
-def run(tmp_path, *args, generate=None, rows=ROWS, brands=BRANDS, api_key=FAKE_KEY):
+def run(tmp_path, *args, generate=None, rows=ROWS, brands=BRANDS, api_key=FAKE_KEY, sleep=None):
     return main(
         ["--out-dir", str(tmp_path), "--sleep", "0", *args],
         generate=generate or FakeGms(),
         corpus_loader=lambda: rows,
         brand_loader=lambda: brands,
         api_key=api_key,
-        sleep=lambda _s: None,
+        sleep=sleep or (lambda _s: None),
     )
 
 
@@ -135,7 +135,7 @@ class TestExecute:
         log = read(tmp_path / "run_log.jsonl")[-1]
         assert log["stop_reason"] == "max_calls"
         assert log["total_calls"] == 4
-        assert log["per_phase"]["A"] == {"planned": 3, "actual": 3, "errors": 0}
+        assert log["per_phase"]["A"] == {"planned": 3, "actual": 3, "errors": 0, "retries": 0}
         assert log["per_phase"]["B"]["actual"] == 1
 
     def test_phases_run_in_order_with_search_flags_and_registry_model(self, tmp_path):
@@ -229,10 +229,14 @@ class TestConsecutiveAuthErrors:
         assert log["per_phase"]["C"]["errors"] == 3
 
     def test_mixed_auth_statuses_count_together(self, tmp_path):
-        errors = [gms.GmsError("a", status=401), gms.GmsError("b", 429), gms.GmsError("c", 403)]
+        # 429는 재시도 2번까지 실패해야 1건으로 센다 — 401, 429 x3, 403이면 세 건 연속.
+        errors = [gms.GmsError("a", status=401)]
+        errors += [gms.GmsError("b", status=429)] * 3
+        errors += [gms.GmsError("c", status=403)]
         fake = FakeGms(errors)
         run(tmp_path, "--phase", "C", "--execute", "--max-calls", "100", generate=fake)
-        assert len(fake.calls) == 3
+        assert len(fake.calls) == 5
+        assert read(tmp_path / "run_log.jsonl")[-1]["stop_reason"] == "auth_quota_errors"
 
     def test_non_consecutive_does_not_stop(self, tmp_path):
         script = [
@@ -373,3 +377,231 @@ class TestFileInput:
             brand_loader=lambda: BRANDS,
         )
         assert code == 0
+
+
+# --- CH040 보강 2 ---------------------------------------------------------------
+
+
+def _attr(text: str, finish: str = "STOP") -> dict:
+    return {"candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": finish}]}
+
+
+EMPTY_COMPS = _grounded("[]")
+
+
+def _write_lines(path, records):
+    path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n", encoding="utf-8"
+    )
+
+
+class TestAttrRawAndResume:
+    def test_raw_response_finish_reason_and_timeout_saved(self, tmp_path):
+        raw = _attr('{"brand": "B", "keywords": ["k"]}')
+        fake = FakeGms([raw])
+        run(tmp_path, "--phase", "B", "--execute", "--max-calls", "1", generate=fake)
+        record = read(tmp_path / "attr_labels.jsonl")[0]
+        assert record["response"] == raw
+        assert record["finish_reason"] == "STOP"
+        assert record["attempts"] == 1
+        assert fake.calls[0]["timeout"] == capture.ATTR_TIMEOUT_SECONDS == 60.0
+        # 출력 한도는 운영 설정 그대로
+        assert fake.calls[0]["max_output_tokens"] == 2048
+
+    def test_search_calls_keep_registry_timeout(self, tmp_path):
+        fake = FakeGms()
+        run(tmp_path, "--phase", "A", "--execute", "--max-calls", "1", generate=fake)
+        assert fake.calls[0]["timeout"] == 90.0
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            _attr('{"brand": "Brunello'),  # 잘린 JSON
+            _attr('{"brand": "B", "keywords": []}'),  # 키워드 없음
+            _attr('{"brand": "B", "keywords": ["k"]}', finish="MAX_TOKENS"),  # 한도에서 끊김
+            _attr("Wait, size 270 was kept here"),  # 추론 문장
+        ],
+    )
+    def test_unusable_response_is_called_again(self, tmp_path, response):
+        run(tmp_path, "--phase", "B", "--execute", "--max-calls", "1", generate=FakeGms([response]))
+        assert read(tmp_path / "attr_labels.jsonl")[0]["ok"] is True
+        fake = FakeGms()
+        run(tmp_path, "--phase", "B", "--execute", "--max-calls", "100", generate=fake)
+        assert len(fake.calls) == 3  # 쓸 수 없던 1건도 다시 부른다
+
+    def test_usable_response_is_skipped(self, tmp_path):
+        run(tmp_path, "--phase", "B", "--execute", "--max-calls", "1")
+        fake = FakeGms()
+        run(tmp_path, "--phase", "B", "--execute", "--max-calls", "100", generate=fake)
+        assert len(fake.calls) == 2
+
+    def test_old_records_without_raw_use_saved_keywords(self, tmp_path):
+        base = {"origin": "o", "phase": "B", "ok": True, "response_text": ""}
+        _write_lines(
+            tmp_path / "attr_labels.jsonl",
+            [
+                {**base, "name": "폭스헤드 니트 그레이", "parsed_keywords": None},
+                {**base, "name": "501 데님", "parsed_keywords": ["501"]},
+            ],
+        )
+        fake = FakeGms()
+        run(tmp_path, "--phase", "B", "--execute", "--max-calls", "100", generate=fake)
+        prompts = [c["prompt"] for c in fake.calls]
+        assert len(prompts) == 2
+        assert not any("'501 데님'" in p for p in prompts)
+
+    def test_plan_counts_unusable_responses(self, tmp_path, capsys):
+        run(
+            tmp_path,
+            "--phase",
+            "B",
+            "--execute",
+            "--max-calls",
+            "1",
+            generate=FakeGms([_attr("{")]),
+        )
+        capsys.readouterr()
+        run(tmp_path, "--phase", "B")
+        out = capsys.readouterr().out
+        assert "B         3         0         3  검색 없음" in out
+        assert "쓸 수 없는 응답(파싱 실패·키워드 없음): B 1개" in out
+
+
+class TestRetryEmpty:
+    def test_empty_queries_skipped_by_default(self, tmp_path, capsys):
+        run(
+            tmp_path,
+            "--phase",
+            "A",
+            "--execute",
+            "--max-calls",
+            "1",
+            generate=FakeGms([EMPTY_COMPS]),
+        )
+        capsys.readouterr()
+        fake = FakeGms()
+        run(tmp_path, "--phase", "A", "--execute", "--max-calls", "100", generate=fake)
+        assert len(fake.calls) == 2
+        out = capsys.readouterr().out
+        assert (
+            "매물 0건 쿼리: A 1개 (다시 부를 수 있는 것 1개 — --retry-empty를 주면 다시 부름)"
+            in out
+        )
+
+    def test_retry_empty_calls_empty_query_once_more_only(self, tmp_path):
+        run(
+            tmp_path,
+            "--phase",
+            "A",
+            "--execute",
+            "--max-calls",
+            "3",
+            generate=FakeGms([EMPTY_COMPS]),
+        )
+        fake = FakeGms([EMPTY_COMPS])
+        run(
+            tmp_path,
+            "--phase",
+            "A",
+            "--retry-empty",
+            "--execute",
+            "--max-calls",
+            "100",
+            generate=fake,
+        )
+        assert len(fake.calls) == 1
+        assert "메종키츠네 폭스헤드 니트 그레이" in fake.calls[0]["prompt"]
+        # 두 번째도 0건이면 더 부르지 않는다
+        again = FakeGms()
+        run(
+            tmp_path,
+            "--phase",
+            "A",
+            "--retry-empty",
+            "--execute",
+            "--max-calls",
+            "100",
+            generate=again,
+        )
+        assert again.calls == []
+        assert len(read(tmp_path / "comps_raw.jsonl")) == 4  # 기존 줄은 지우지 않고 덧붙인다
+        assert read(tmp_path / "run_log.jsonl")[-1]["retry_empty"] is True
+
+    def test_retry_empty_ignores_nonempty_queries(self, tmp_path):
+        run(tmp_path, "--phase", "A", "--execute", "--max-calls", "3")
+        fake = FakeGms()
+        run(
+            tmp_path,
+            "--phase",
+            "A",
+            "--retry-empty",
+            "--execute",
+            "--max-calls",
+            "100",
+            generate=fake,
+        )
+        assert fake.calls == []
+
+
+class TestRateLimitRetry:
+    def test_429_then_success_retries_with_delays(self, tmp_path):
+        slept: list[float] = []
+        fake = FakeGms([gms.GmsError("rl", status=429), gms.GmsError("rl", status=429)])
+        run(
+            tmp_path,
+            "--phase",
+            "B",
+            "--execute",
+            "--max-calls",
+            "3",
+            generate=fake,
+            sleep=slept.append,
+        )
+        assert slept == [30.0, 60.0]
+        assert len(fake.calls) == 3
+        records = read(tmp_path / "attr_labels.jsonl")
+        assert len(records) == 1  # 재시도는 한 줄로 남는다
+        assert records[0]["ok"] is True and records[0]["attempts"] == 3
+        log = read(tmp_path / "run_log.jsonl")[-1]
+        assert log["per_phase"]["B"] == {"planned": 3, "actual": 3, "errors": 0, "retries": 2}
+        assert log["total_calls"] == 3 and log["stop_reason"] == "max_calls"
+
+    def test_429_gives_up_after_two_retries(self, tmp_path):
+        fake = FakeGms([gms.GmsError("rl", status=429)] * 3)
+        run(tmp_path, "--phase", "B", "--execute", "--max-calls", "100", generate=fake)
+        records = read(tmp_path / "attr_labels.jsonl")
+        assert records[0]["ok"] is False and records[0]["status"] == 429
+        assert records[0]["attempts"] == 3
+        assert len(fake.calls) == 5  # 첫 건 3번 + 나머지 2건
+        assert read(tmp_path / "run_log.jsonl")[-1]["per_phase"]["B"]["errors"] == 1
+
+    def test_retry_counts_against_max_calls(self, tmp_path):
+        fake = FakeGms([gms.GmsError("rl", status=429)] * 3)
+        run(tmp_path, "--phase", "B", "--execute", "--max-calls", "2", generate=fake)
+        assert len(fake.calls) == 2
+        assert read(tmp_path / "attr_labels.jsonl")[0]["attempts"] == 2
+
+    def test_auth_errors_are_not_retried(self, tmp_path):
+        slept: list[float] = []
+        fake = FakeGms([gms.GmsError("auth", status=401)])
+        run(
+            tmp_path,
+            "--phase",
+            "B",
+            "--execute",
+            "--max-calls",
+            "1",
+            generate=fake,
+            sleep=slept.append,
+        )
+        assert len(fake.calls) == 1 and slept == []
+
+    def test_three_final_429s_stop(self, tmp_path):
+        fake = FakeGms([gms.GmsError("rl", status=429)] * 20)
+        code = run(tmp_path, "--phase", "C", "--execute", "--max-calls", "100", generate=fake)
+        assert code == 1
+        assert len(fake.calls) == 9  # 3건 x (1 + 재시도 2)
+
+
+def test_default_sleep_is_two_seconds():
+    assert capture.build_parser().parse_args([]).sleep == 2.0

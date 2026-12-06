@@ -16,14 +16,20 @@
 
 - 기본은 **계획만 출력**하고 GMS 호출 0건으로 끝난다.
 - 실제 호출은 `--execute`와 `--max-calls N`을 **둘 다** 줘야 한다(N은 전 묶음 합산 상한).
-- 이미 받은 쿼리·상품명(출력 파일에 `ok`로 남은 것)은 다시 부르지 않는다 — 끊겨도 같은 명령으로 이어 간다.
-- 인증·쿼터 오류(HTTP 401/403/429)가 연달아 3번 나면 멈춘다(키 만료 신호). 그 밖의 오류는 기록하고 계속한다.
+- 이미 받은 것은 다시 부르지 않는다 — 끊겨도 같은 명령으로 이어 간다. 받은 것의 기준:
+  - A·C: 성공(`ok`)한 쿼리. `--retry-empty`를 주면 매물이 0건인 쿼리는 한 번 더 부른다
+    (성공 응답이 `MAX_EMPTY_ATTEMPTS`개 쌓이면 그만 부른다).
+  - B·D: 성공 + 운영 파서로 파싱됨 + 키워드 1개 이상. 쓸 수 없는 응답은 같은 명령으로 다시 부른다.
+- 429는 30초·60초 기다렸다 최대 2번 다시 부른다(재시도도 `--max-calls`에 센다).
+- 인증·쿼터 오류(HTTP 401/403/429)로 끝난 호출이 연달아 3번이면 멈춘다(키 만료 신호). 429는 재시도까지
+  실패한 호출만 센다. 그 밖의 오류는 기록하고 계속한다.
 - 호출마다 파일에 한 줄 쓰고 바로 flush한다. 키(`GMS_API_KEY`)는 파일·로그·출력 어디에도 남기지 않는다.
 
 사용법 (`AI/`에서):
     python scripts/capture_gms_data.py                              # 계획만 출력
     python scripts/capture_gms_data.py --execute --max-calls 20     # 소량 실행
     python scripts/capture_gms_data.py --phase A,B --execute --max-calls 200
+    python scripts/capture_gms_data.py --phase A,C --retry-empty --execute --max-calls 31
 
 서버(DB·BE)가 내려가 있을 때 — BE 시드 SQL을 입력 파일로 바꿔서 쓴다(GMS·네트워크 없이 변환):
     python scripts/export_seed_capture_inputs.py
@@ -32,7 +38,8 @@
 
 출력(`--out-dir`, 기본 `AI/data/gms_capture/`, 커밋하지 않는다):
     comps_raw.jsonl   — A·C 호출마다 쿼리·출처·시각·모델·HTTP 상태·원본 응답 JSON 전체
-    attr_labels.jsonl — B·D 호출마다 이름·출처·시각·모델·응답 텍스트·파싱한 브랜드/키워드
+    attr_labels.jsonl — B·D 호출마다 이름·출처·시각·모델·응답 텍스트·파싱한 브랜드/키워드·
+                        finishReason·원본 응답 JSON 전체
     run_log.jsonl     — 실행마다 묶음별 계획·실제 호출 수, 오류 수, 중단 이유
 
 설계: docs/plans/AI/CH040-gms-data-capture.md
@@ -69,6 +76,15 @@ SEARCH_PHASES = frozenset({"A", "C"})
 # 키 만료·쿼터 소진 신호로 보는 HTTP 상태.
 AUTH_QUOTA_STATUSES = frozenset({401, 403, 429})
 MAX_CONSECUTIVE_AUTH_ERRORS = 3
+# 429(속도 제한)는 이만큼 기다렸다 같은 호출을 다시 부른다 — 길이가 최대 재시도 횟수다.
+RATE_LIMIT_STATUS = 429
+RETRY_DELAYS_SECONDS = (30.0, 60.0)
+# --retry-empty: 매물 0건 쿼리는 성공 응답이 이 수에 이르면 더 부르지 않는다(처음 1번 + 재시도 1번).
+MAX_EMPTY_ATTEMPTS = 2
+# B·D 타임아웃. 운영 추출기(registry, 15초)는 동기 경로라 짧고 정규식 폴백이 있지만, 수집은 출력이
+# 길어져 15초를 넘으면 받은 응답을 그냥 버리게 된다. 프롬프트·모델·출력 한도는 운영과 같다.
+ATTR_TIMEOUT_SECONDS = 60.0
+DEFAULT_SLEEP_SECONDS = 2.0
 
 # 6종 카테고리 격자(C). 운영 쿼리 조립(`build_query`)이 쓰는 같은 enum.
 GRID_CATEGORIES = tuple(GarmentCategory)
@@ -103,16 +119,21 @@ class Task:
 @dataclass
 class PhaseStats:
     planned: int = 0
-    actual: int = 0
-    errors: int = 0
+    actual: int = 0  # 실제 HTTP 호출 수(429 재시도 포함)
+    errors: int = 0  # 재시도까지 실패로 끝난 호출 수
+    retries: int = 0  # 429 재시도 수(`actual`에 포함)
 
 
 @dataclass
 class Captured:
-    """출력 파일에 이미 `ok`로 남은 쿼리·상품명."""
+    """출력 파일 기준으로 이미 받은 쿼리·상품명(이어 받기 때 건너뛴다)과 계획 출력용 집계."""
 
     queries: set[str] = field(default_factory=set)
     names: set[str] = field(default_factory=set)
+    # 성공했지만 매물이 0건인 쿼리 → 묶음(A·C). `queries`에 들어 있을 수도 있다(재시도 안 할 때).
+    empty_queries: dict[str, str] = field(default_factory=dict)
+    # 성공했지만 쓸 수 없는 응답만 있는 이름 → 묶음(B·D). `names`에는 없다(다시 부른다).
+    unusable_names: dict[str, str] = field(default_factory=dict)
 
 
 # --- 입력 만들기 ---------------------------------------------------------------
@@ -346,15 +367,66 @@ def append_jsonl(path: Path, record: dict) -> None:
         os.fsync(handle.fileno())
 
 
-def load_captured(out_dir: Path) -> Captured:
+def comps_item_count(record: dict) -> int | None:
+    """A·C 한 줄을 운영 파서로 다시 파싱한 매물 수. 실패 줄·원본 없는 줄은 None."""
+    if not record.get("ok") or not isinstance(record.get("response"), dict):
+        return None
+    return len(comps.parse_comps_response(record["response"], source=_COMPS_BACKEND).items)
+
+
+def attr_record_usable(record: dict) -> bool:
+    """B·D 한 줄이 쓸 수 있는 라벨인가 — 성공 + 운영 파서로 파싱됨 + 키워드 1개 이상.
+
+    원본(`response`)이 있으면 지금 파서로 다시 판정한다(파서를 고치면 판정도 따라간다). 원본이 없는
+    1차 수집 줄은 저장해 둔 `parsed_keywords`로 본다."""
+    if not record.get("ok"):
+        return False
+    response = record.get("response")
+    if isinstance(response, dict):
+        keywords = (attribute_extraction.parse_extraction_response(response) or {}).get("keywords")
+    else:
+        keywords = record.get("parsed_keywords")
+    return isinstance(keywords, list) and any(str(k).strip() for k in keywords)
+
+
+def load_captured(out_dir: Path, *, retry_empty: bool = False) -> Captured:
+    """`retry_empty`면 매물 0건 쿼리 중 성공 응답이 `MAX_EMPTY_ATTEMPTS`개 미만인 것을 받은 것으로 치지 않는다."""
     captured = Captured()
+    ok_attempts: dict[str, int] = {}
+    nonempty: set[str] = set()
     for record in read_jsonl(out_dir / COMPS_FILE):
-        if record.get("ok") and isinstance(record.get("query"), str):
-            captured.queries.add(record["query"])
+        query = record.get("query")
+        if not record.get("ok") or not isinstance(query, str):
+            continue
+        ok_attempts[query] = ok_attempts.get(query, 0) + 1
+        if comps_item_count(record):
+            nonempty.add(query)
+        else:
+            captured.empty_queries[query] = str(record.get("phase") or "")
+    for query, attempts in ok_attempts.items():
+        if query in nonempty:
+            captured.empty_queries.pop(query, None)
+        if not retry_empty or query in nonempty or attempts >= MAX_EMPTY_ATTEMPTS:
+            captured.queries.add(query)
+
     for record in read_jsonl(out_dir / ATTR_FILE):
-        if record.get("ok") and isinstance(record.get("name"), str):
-            captured.names.add(record["name"])
+        name = record.get("name")
+        if not isinstance(name, str):
+            continue
+        if attr_record_usable(record):
+            captured.names.add(name)
+        elif record.get("ok"):
+            captured.unusable_names[name] = str(record.get("phase") or "")
+    for name in captured.names:
+        captured.unusable_names.pop(name, None)
     return captured
+
+
+def retryable_empty_queries(out_dir: Path) -> set[str]:
+    """`--retry-empty`로 다시 부를 수 있는 0건 쿼리(성공 응답이 `MAX_EMPTY_ATTEMPTS`개 미만)."""
+    every = load_captured(out_dir)
+    limited = load_captured(out_dir, retry_empty=True)
+    return every.queries - limited.queries
 
 
 # --- 계획 ----------------------------------------------------------------------
@@ -419,6 +491,7 @@ def format_plan(
     captured_counts: dict[str, int],
     out_dir: Path,
     source: str | None = None,
+    notes: list[str] | None = None,
 ) -> str:
     comps_model = registry.comps_config(_COMPS_BACKEND)["model_id"]
     attr_model = registry.attribute_extractor_config(_ATTR_BACKEND)["model_id"]
@@ -447,11 +520,38 @@ def format_plan(
         f"이번 호출 합계: 검색 포함 {search_total}건 + 검색 없음 {plain_total}건"
         f" = {search_total + plain_total}건",
     ]
+    lines += notes or []
     if "D" in phases:
         lines.append(
             "※ D는 이미 파일에 있는 A·C 응답의 매물 제목 기준이다 — A·C를 새로 받으면 늘어난다."
         )
     return "\n".join(lines)
+
+
+def plan_notes(
+    phases: list[str], captured: Captured, *, retryable_empty: set[str], retry_empty: bool
+) -> list[str]:
+    """계획 표 아래에 붙는 품질 집계: A·C 매물 0건 쿼리 수, B·D 쓸 수 없는 응답 수."""
+
+    def per_phase(mapping: dict[str, str], selected: list[str]) -> str:
+        return ", ".join(f"{p} {sum(1 for v in mapping.values() if v == p)}개" for p in selected)
+
+    notes: list[str] = []
+    search = [p for p in phases if p in SEARCH_PHASES]
+    plain = [p for p in phases if p not in SEARCH_PHASES]
+    if search:
+        state = "이번 호출에 포함" if retry_empty else "--retry-empty를 주면 다시 부름"
+        retryable = sum(1 for q in retryable_empty if captured.empty_queries.get(q) in search)
+        notes.append(
+            f"매물 0건 쿼리: {per_phase(captured.empty_queries, search)}"
+            f" (다시 부를 수 있는 것 {retryable}개 — {state})"
+        )
+    if plain:
+        notes.append(
+            f"쓸 수 없는 응답(파싱 실패·키워드 없음): {per_phase(captured.unusable_names, plain)}"
+            " (이번 호출에 포함)"
+        )
+    return notes
 
 
 # --- 실행 ----------------------------------------------------------------------
@@ -470,6 +570,7 @@ class RunContext:
     total_calls: int = 0
     consecutive_auth_errors: int = 0
     stop_reason: str | None = None
+    retry_empty: bool = False
 
 
 def _now_iso() -> str:
@@ -494,27 +595,42 @@ def _execute_call(ctx: RunContext, task: Task) -> None:
         else attribute_extraction.build_extraction_prompt(task.key)
     )
 
-    called_at = _now_iso()
-    response: dict | None = None
-    status: int | None = None
-    error: str | None = None
-    ctx.total_calls += 1
-    ctx.stats[task.phase].actual += 1
-    try:
-        response = ctx.generate(
-            api_key=ctx.api_key,
-            model=model,
-            prompt=prompt,
-            timeout=config["timeout_seconds"],
-            max_output_tokens=config["max_output_tokens"],
-            use_search=search,
-        )
-        status = 200
-    except gms.GmsError as exc:
-        status = exc.status
-        error = str(exc)
-    except Exception as exc:  # noqa: BLE001 — 한 건의 이상이 전체 수집을 멈추면 안 된다
-        error = f"{type(exc).__name__}: {exc}"
+    timeout = config["timeout_seconds"] if search else ATTR_TIMEOUT_SECONDS
+
+    attempts = 0
+    while True:
+        called_at = _now_iso()
+        response: dict | None = None
+        status: int | None = None
+        error: str | None = None
+        ctx.total_calls += 1
+        ctx.stats[task.phase].actual += 1
+        attempts += 1
+        try:
+            response = ctx.generate(
+                api_key=ctx.api_key,
+                model=model,
+                prompt=prompt,
+                timeout=timeout,
+                max_output_tokens=config["max_output_tokens"],
+                use_search=search,
+            )
+            status = 200
+        except gms.GmsError as exc:
+            status = exc.status
+            error = str(exc)
+        except Exception as exc:  # noqa: BLE001 — 한 건의 이상이 전체 수집을 멈추면 안 된다
+            error = f"{type(exc).__name__}: {exc}"
+        # 429만 기다렸다 같은 호출을 다시 부른다. 재시도도 상한에 세므로 상한에 닿으면 그만둔다.
+        if (
+            status == RATE_LIMIT_STATUS
+            and attempts <= len(RETRY_DELAYS_SECONDS)
+            and ctx.total_calls < ctx.max_calls
+        ):
+            ctx.stats[task.phase].retries += 1
+            ctx.sleep(RETRY_DELAYS_SECONDS[attempts - 1])
+            continue
+        break
     ok = error is None
 
     if ok:
@@ -538,6 +654,7 @@ def _execute_call(ctx: RunContext, task: Task) -> None:
                 "ok": ok,
                 "status": status,
                 "error": error,
+                "attempts": attempts,
                 "response": response,
             },
         )
@@ -546,23 +663,27 @@ def _execute_call(ctx: RunContext, task: Task) -> None:
     else:
         text = attribute_extraction.extraction_response_text(response) if response else ""
         parsed = attribute_extraction.parse_extraction_response(response) if response else None
-        append_jsonl(
-            ctx.out_dir / ATTR_FILE,
-            {
-                "name": task.key,
-                "origin": task.origin,
-                "phase": task.phase,
-                "called_at": called_at,
-                "model": model,
-                "ok": ok,
-                "status": status,
-                "error": error,
-                "response_text": text,
-                "parsed_brand": (parsed or {}).get("brand"),
-                "parsed_keywords": (parsed or {}).get("keywords"),
-            },
-        )
-        if ok:
+        record = {
+            "name": task.key,
+            "origin": task.origin,
+            "phase": task.phase,
+            "called_at": called_at,
+            "model": model,
+            "ok": ok,
+            "status": status,
+            "error": error,
+            "attempts": attempts,
+            "finish_reason": (
+                attribute_extraction.extraction_finish_reason(response) if response else None
+            ),
+            "response_text": text,
+            "parsed_brand": (parsed or {}).get("brand"),
+            "parsed_keywords": (parsed or {}).get("keywords"),
+            "response": response,
+        }
+        append_jsonl(ctx.out_dir / ATTR_FILE, record)
+        # 쓸 수 없는 응답은 받은 것으로 치지 않는다 — 다음 실행에서 다시 부른다.
+        if attr_record_usable(record):
             ctx.captured.names.add(task.key)
 
 
@@ -597,9 +718,11 @@ def _write_run_log(ctx: RunContext, *, started_at: str, phases: list[str]) -> No
                     "planned": ctx.stats[phase].planned,
                     "actual": ctx.stats[phase].actual,
                     "errors": ctx.stats[phase].errors,
+                    "retries": ctx.stats[phase].retries,
                 }
                 for phase in phases
             },
+            "retry_empty": ctx.retry_empty,
             "stop_reason": ctx.stop_reason or "completed",
         },
     )
@@ -625,7 +748,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--execute", action="store_true", help="실제 GMS 호출(--max-calls 필수). 없으면 계획만"
     )
     parser.add_argument("--max-calls", type=int, default=None, help="전 묶음 합산 호출 상한")
-    parser.add_argument("--sleep", type=float, default=1.0, help="호출 사이 대기(초), 기본 1.0")
+    parser.add_argument(
+        "--sleep",
+        type=float,
+        default=DEFAULT_SLEEP_SECONDS,
+        help=f"호출 사이 대기(초), 기본 {DEFAULT_SLEEP_SECONDS}",
+    )
+    parser.add_argument(
+        "--retry-empty",
+        action="store_true",
+        help=f"A·C에서 매물 0건인 쿼리를 다시 부른다(쿼리당 성공 응답 {MAX_EMPTY_ATTEMPTS}개까지)",
+    )
     parser.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="출력 폴더")
     parser.add_argument(
         "--products-file",
@@ -695,7 +828,7 @@ def main(
         f" / 브랜드 {'파일(' + args.brands_file + ')' if args.brands_file else 'BE'}"
     )
 
-    captured = load_captured(out_dir)
+    captured = load_captured(out_dir, retry_empty=args.retry_empty)
     tasks = build_tasks(
         phases,
         rows=rows,
@@ -715,6 +848,12 @@ def main(
             captured_counts=captured_counts,
             out_dir=out_dir,
             source=source,
+            notes=plan_notes(
+                phases,
+                captured,
+                retryable_empty=retryable_empty_queries(out_dir),
+                retry_empty=args.retry_empty,
+            ),
         )
     )
     if not args.execute:
@@ -734,6 +873,7 @@ def main(
         max_calls=args.max_calls,
         captured=captured,
         stats=stats,
+        retry_empty=args.retry_empty,
     )
     started_at = _now_iso()
     try:

@@ -105,6 +105,18 @@ COMPS_BACKENDS: dict[str, CompsSourceConfig] = {
         "min_comps_for_pricing": 3,
         "max_output_tokens": 0,
     },
+    # CH043: 내부 매물(`internal_text`)을 먼저 찾고, 부족하면 관측 원장의 웹 시세를 읽는다.
+    # 네트워크 호출이 없다(원장은 이미 받아 둔 GMS 응답이다). `min_comps_for_pricing`이 1인
+    # 것은 원장 매물이 `llm_web_search`로 받은 것이라 그 백엔드의 기준을 따르기 때문이다 —
+    # 내부 매물의 3건 기준은 `InternalLedgerCompsSource`가 직접 건다.
+    "internal_ledger": {
+        "model_id": None,
+        "tool_types": (),
+        "timeout_seconds": 5.0,
+        "max_comps": 10,
+        "min_comps_for_pricing": 1,
+        "max_output_tokens": 0,
+    },
 }
 # CH030: 코드를 커밋해서 스왑하지 않는다 — `PRICING_COMPS_SOURCE` 배포 환경변수로 바꾼다
 # (기본값 mock, `app/core/config.py` 참고). llm_web_search는 GMS 하드 룰 대상이라 이
@@ -112,7 +124,20 @@ COMPS_BACKENDS: dict[str, CompsSourceConfig] = {
 # 대상은 아니지만 실백엔드 전환이라 커밋 기본값은 항상 mock이어야 한다
 # (test_pricing_registry.py::test_committed_defaults_are_mock가 강제).
 ACTIVE_COMPS_SOURCE = settings.pricing_comps_source
-# llm_web_search / mock / internal_clip / internal / internal_text
+# llm_web_search / mock / internal_clip / internal / internal_text / internal_ledger
+
+# --- 관측 원장 읽기 (CH043) ---------------------------------------------------
+# 원장에서 시세 근거로 읽을 출처. 원장에는 실제 GMS 웹검색 관측만 쓴다.
+LEDGER_SOURCE_KEY = "llm_web_search"
+# 수집한 지 이 일수를 넘은 관측은 쓰지 않는다. `hedge.MAX_LISTING_AGE_DAYS`와 같은 값으로
+# 맞춘 임의값이다(실측 근거 없음).
+LEDGER_MAX_AGE_DAYS = 180
+# 같은 상품의 시세가 없어 브랜드×카테고리 시세로 넓힐 때 필요한 최소 건수. 같은 상품이 아니라
+# 근거가 약하므로 내부 매물과 같은 기준(3)을 건다.
+LEDGER_GRID_MIN_COMPS = 3
+# 색인을 다시 읽는 주기(초). 원장은 작고(수백 행) 거의 바뀌지 않지만, 컨테이너가 뜬 뒤에
+# 적재한 행도 재시작 없이 보이게 한다.
+LEDGER_INDEX_TTL_SECONDS = 600.0
 
 
 class AttributeExtractorConfig(TypedDict):
@@ -138,7 +163,10 @@ ATTRIBUTE_EXTRACTOR_BACKENDS: dict[str, AttributeExtractorConfig] = {
     "llm": {
         "model_id": "gemini-3.5-flash",
         "timeout_seconds": 15.0,
-        "max_output_tokens": 256,
+        # CH040 보강 2: 256이면 모델의 추론 토큰이 한도를 다 써서 답이 잘렸다(1차 수집 B 33건 전부
+        # 파싱 실패). JSON 답 자체는 짧지만 추론 토큰 몫을 넉넉히 둔다 — 근거 있는 값은 아니고
+        # B 시험 5건의 thoughtsTokenCount로 다시 본다.
+        "max_output_tokens": 2048,
     },
 }
 # 코드를 커밋해서 스왑하지 않는다 — `PRICING_ATTRIBUTE_EXTRACTOR` 배포 환경변수로 바꾼다

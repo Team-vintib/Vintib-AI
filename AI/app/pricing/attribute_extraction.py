@@ -28,6 +28,7 @@ __all__ = [
     "RegexAttributeExtractor",
     "build_attribute_extractor",
     "build_extraction_prompt",
+    "extraction_finish_reason",
     "extraction_response_text",
     "parse_extraction_response",
 ]
@@ -177,19 +178,36 @@ def build_extraction_prompt(product_name: str) -> str:
 
 
 def extraction_response_text(response: dict) -> str:
-    """Gemini 응답에서 첫 후보의 텍스트만 이어 붙인다. 후보가 없으면 빈 문자열."""
+    """Gemini 응답에서 첫 후보의 텍스트만 이어 붙인다. 후보가 없으면 빈 문자열.
+
+    `thought: true`인 part(모델의 추론 요약)는 뺀다 — 추론 문장이 답에 섞이면 JSON 추출이
+    엉뚱한 중괄호를 잡는다(CH040 보강 2)."""
     candidates = response.get("candidates") or []
     if not candidates:
         return ""
     parts = candidates[0].get("content", {}).get("parts", [])
-    return "".join(p.get("text", "") for p in parts)
+    return "".join(p.get("text", "") for p in parts if p.get("thought") is not True)
+
+
+def extraction_finish_reason(response: dict) -> str | None:
+    """첫 후보의 `finishReason`(`STOP`/`MAX_TOKENS` 등). 없으면 None."""
+    candidates = response.get("candidates") or []
+    if not candidates:
+        return None
+    reason = candidates[0].get("finishReason")
+    return reason if isinstance(reason, str) else None
 
 
 def parse_extraction_response(response: dict) -> dict | None:
     """관대한 JSON 객체 추출 — `comps.py`의 배열 파싱과 같은 철학, 객체 버전.
 
     `LlmAttributeExtractor`가 쓰는 파서 그대로다(공개) — `scripts/capture_gms_data.py`가 재사용한다.
+
+    `finishReason`이 `MAX_TOKENS`면 None이다 — 잘린 답에서 우연히 닫힌 `{...}`를 잡으면
+    키워드가 빠진 라벨이 정상처럼 보인다(CH040 보강 2).
     """
+    if extraction_finish_reason(response) == "MAX_TOKENS":
+        return None
     text = extraction_response_text(response)
     if not text:
         return None
