@@ -27,7 +27,7 @@ from app.pricing import registry
 from app.pricing.schemas import CompItem, GarmentCategory, ReasonCode
 
 if TYPE_CHECKING:
-    from app.pricing.ledger import LedgerLookup
+    from app.pricing.ledger import LedgerIndex, LedgerLookup
 
 logger = logging.getLogger(__name__)
 
@@ -551,9 +551,16 @@ class InternalLedgerCompsSource(CompsSource):
         self,
         config: registry.CompsSourceConfig | None = None,
         internal: CompsSource | None = None,
+        *,
+        index: LedgerIndex | None = None,
+        brand_alias_map: dict[str, int] | None = None,
     ) -> None:
         self._config = config or registry.comps_config(self.key)
         self._internal = internal or InternalTextCompsSource()
+        # 점검 스크립트(CH046)와 테스트가 색인·브랜드 사전을 직접 넣는 자리. 운영에서는 둘 다
+        # None이라 원장 캐시(`ledger.get_index`)와 BE 브랜드 목록을 쓴다.
+        self._index = index
+        self._brand_alias_map = brand_alias_map
         self._internal_min_comps = registry.comps_config("internal_text")["min_comps_for_pricing"]
 
     def fetch(
@@ -659,13 +666,13 @@ class InternalLedgerCompsSource(CompsSource):
                 grid_queries=grid_queries,
                 broad_queries=broad_queries,
                 limit=self._config["max_comps"],
+                index=self._index,
             )
         except Exception:  # noqa: BLE001 — 원장 조회 실패가 job을 죽이면 안 된다
             logger.exception("관측 원장 조회 실패 (query=%s)", query)
             return None
 
-    @staticmethod
-    def _brand_aliases(product_name: str | None, brand: str | None) -> list[str]:
+    def _brand_aliases(self, product_name: str | None, brand: str | None) -> list[str]:
         """요청의 브랜드가 마스터로 해석되면 그 브랜드의 별칭(한글명·영문명)을 돌려준다.
 
         수집 때 둘 중 무엇으로 검색했는지 모르므로 브랜드×카테고리 검색어는 별칭마다 만든다.
@@ -673,7 +680,11 @@ class InternalLedgerCompsSource(CompsSource):
         from app.pricing import product_corpus
         from app.pricing.product_match import resolve_brand_id
 
-        alias_map = product_corpus.get_brand_alias_map()
+        alias_map = (
+            self._brand_alias_map
+            if self._brand_alias_map is not None
+            else product_corpus.get_brand_alias_map()
+        )
         brand_id = resolve_brand_id(
             brand_name=brand, product_name=product_name or "", brand_alias_map=alias_map
         )
