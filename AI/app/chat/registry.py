@@ -127,6 +127,25 @@ CHAT_RAG_JOB_TTL_SECONDS = 60.0
 CHAT_RAG_PENDING_TIMEOUT_SECONDS = 120.0
 
 
+# --- 채팅 에이전트 1층(CH042 1단계) ---------------------------------------------
+# 질문 1건에 상품 카드·정책 문서로 바로 답하는 층. 모델을 쓰지 않는다(`app/chat/agent.py`).
+# 끄면 1층이 항상 기권해 CH042 이전과 똑같이 동작한다.
+AGENT_TIER1_ENABLED = True
+# 방송 하나에서 1층이 1분에 낼 수 있는 답변 수. 넘으면 기권한다(답변이 채팅창을 덮지 않게).
+AGENT_MAX_ANSWERS_PER_MINUTE = 6
+# 같은 방송·상품·항목의 답을 다시 내기까지의 시간. 2층의 재답변 대기와 같은 값으로 둔다.
+AGENT_ANSWER_COOLDOWN_SECONDS = ANSWER_COOLDOWN_SECONDS
+# 1층이 카드로 읽는 seed 문서 개수 상한(방송 하나에 편성된 상품 수).
+AGENT_SEED_LIMIT = 50
+# seed 문서를 다시 읽기까지의 시간. seed가 들어오거나 방송이 끝나면 바로 비운다.
+AGENT_CARD_CACHE_SECONDS = 30.0
+
+# --- 2층 답변의 근거 이탈 검사(CH042 1단계) --------------------------------------
+# 워커가 만든 답에 근거 문서에 없는 숫자가 있으면 답을 버리고 근거 원문으로 대신한다
+# (`app/chat/grounding.py`). 끄면 워커 답을 그대로 쓴다.
+GROUNDING_CHECK_ENABLED = True
+
+
 def embedder_config(key: str | None = None) -> EmbedderConfig:
     """활성 임베더의 설정(모델 ID + 임계치)을 돌려준다."""
     resolved = key or ACTIVE_EMBEDDER

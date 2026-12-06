@@ -105,6 +105,25 @@ def delete_for_live(live_id: int) -> int:
         return result.rowcount
 
 
+def fetch_seed_documents(live_id: int, limit: int = 50) -> list[RagDocument]:
+    """이 방송의 seed 문서(상품 편성 때 BE가 넣은 한 줄 요약)만 오래된 순으로 가져온다.
+
+    채팅 에이전트 1층이 상품 카드로 읽는다(`app/chat/agent_card.py`, CH042). 편성 순서를
+    유지하려고 오래된 순이다.
+    """
+    with Session(get_vector_engine()) as session:
+        rows = session.execute(
+            select(ChatRagDocument)
+            .where(ChatRagDocument.live_id == live_id, ChatRagDocument.source_type == "seed")
+            .order_by(ChatRagDocument.created_at.asc(), ChatRagDocument.id.asc())
+            .limit(limit)
+        ).scalars()
+        return [
+            RagDocument(id=r.id, live_id=r.live_id, content=r.content, created_at=r.created_at)
+            for r in rows
+        ]
+
+
 def fetch_documents(live_id: int, limit: int = 200) -> list[RagDocument]:
     """이 방송(`live_id`)의 문서 후보를 최신순으로 가져온다. 벡터 연산 없음 — 랭킹은 호출부(워커) 몫."""
     with Session(get_vector_engine()) as session:
