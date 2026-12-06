@@ -1,10 +1,19 @@
-import { homeMockData } from '@/domains/home/constants/homeMockData'
+import {
+  homeMockData,
+  homeMockRecommendedLivesMixed,
+  homeMockRecommendedProductsMixed,
+} from '@/domains/home/constants/homeMockData'
+import {
+  LIVE_RECOMMENDATION_VISIBLE_COUNT,
+  RECOMMENDATION_VISIBLE_COUNT,
+} from '@/domains/home/constants/homeRecommendation'
 import type {
   HomeCategoryProductSection,
   HomeFollowedSellerItem,
   HomeLiveCardItem,
   HomeProductCardItem,
   HomeProductSaleStatus,
+  HomeRecommendedLiveItem,
   HomeRecommendedProductItem,
   HomeViewData,
 } from '@/domains/home/types/homeView.types'
@@ -86,12 +95,49 @@ interface FollowingContentResponse {
   followedSellers?: HomeFollowedSellerResponse[]
 }
 
+// BE `RecommendationReasonResponse` 기준 (REC-001)
+interface RecommendationReasonResponse {
+  type: string
+  anchorProductId: number | null
+  anchorProductName: string | null
+}
+
+// BE `HomeRecommendationItemResponse` 기준 (REC-001)
+interface HomeRecommendationItemResponse {
+  product: HomeProductCardResponse
+  reason: RecommendationReasonResponse
+}
+
+// BE `HomeRecommendationResponse` 기준 (REC-001)
+interface HomeRecommendationResponse {
+  items: HomeRecommendationItemResponse[]
+}
+
+// BE `LiveRecommendationReasonResponse` 기준 (REC-001, CH005)
+// matchedProductId·matchedProductName도 내려오지만 화면에 쓰지 않아 받지 않는다.
+interface LiveRecommendationReasonResponse {
+  type: string
+  matchType: string | null
+  anchorProductId: number | null
+  anchorProductName: string | null
+}
+
+// BE `HomeLiveRecommendationItemResponse` 기준 (REC-001, CH005)
+interface HomeLiveRecommendationItemResponse {
+  live: HomeLiveCardResponse
+  reason: LiveRecommendationReasonResponse
+}
+
+// BE `HomeLiveRecommendationResponse` 기준 (REC-001, CH005)
+interface HomeLiveRecommendationResponse {
+  items: HomeLiveRecommendationItemResponse[]
+}
+
 interface GetHomeViewDataOptions {
   isAuthenticated?: boolean
 }
 
 const FALLBACK_SELLER_NAME = '판매자 정보 확인 중'
-const FOLLOWING_RECOMMENDATION_REASON = '팔로우한 판매자의 상품'
 const CATEGORY_SECTION_PRODUCT_LIMIT = 8
 const MIDDLE_CATEGORY_ORDER = [
   '아우터',
@@ -149,10 +195,58 @@ export const getHomeViewData = async ({
     return homeMockData
   }
 
-  const homeContent = await getHomeContent()
-  const followingContent = isAuthenticated ? await getOptionalFollowingContent() : null
+  // 로그인 시 /home과 /home/following을 동시에 호출한다. following은 실패해도 null(best-effort)이다.
+  const [homeContent, followingContent] = await Promise.all([
+    getHomeContent(),
+    isAuthenticated ? getOptionalFollowingContent() : Promise.resolve(null),
+  ])
 
   return toHomeViewData(homeContent, followingContent)
+}
+
+// 로그인 회원의 개인화 추천. 홈 본문과 따로 호출한다(인증 필요).
+export const getHomeRecommendations = async (
+  size = RECOMMENDATION_VISIBLE_COUNT,
+): Promise<HomeRecommendedProductItem[]> => {
+  if (!HOME_API_ENABLED) {
+    // 폴백 화면 확인은 homeMockRecommendedProductsFallback으로 바꿔 본다.
+    return homeMockRecommendedProductsMixed
+  }
+
+  const { data } = await http.get<ApiResponse<HomeRecommendationResponse>>(
+    '/home/recommendations',
+    { params: { size } },
+  )
+
+  return unwrapApiData(data).items.map((item) => ({
+    ...toHomeProductCardItem(item.product),
+    reasonType: item.reason.type,
+    anchorProductId: item.reason.anchorProductId,
+    anchorProductName: item.reason.anchorProductName,
+  }))
+}
+
+// 로그인 회원의 개인화 라이브 추천. 홈 본문과 따로 호출한다(인증 필요).
+export const getHomeLiveRecommendations = async (
+  size = LIVE_RECOMMENDATION_VISIBLE_COUNT,
+): Promise<HomeRecommendedLiveItem[]> => {
+  if (!HOME_API_ENABLED) {
+    // 콜드스타트 화면 확인은 homeMockRecommendedLivesColdStart로 바꿔 본다.
+    return homeMockRecommendedLivesMixed
+  }
+
+  const { data } = await http.get<ApiResponse<HomeLiveRecommendationResponse>>(
+    '/home/live-recommendations',
+    { params: { size } },
+  )
+
+  return unwrapApiData(data).items.map((item) => ({
+    ...toHomeLiveCardItem(item.live),
+    reasonType: item.reason.type,
+    matchType: item.reason.matchType,
+    anchorProductId: item.reason.anchorProductId,
+    anchorProductName: item.reason.anchorProductName,
+  }))
 }
 
 const getHomeContent = async () => {
@@ -187,7 +281,6 @@ const toHomeViewData = (
   homeContent: HomeContentResponse,
   followingContent: FollowingContentResponse | null,
 ): HomeViewData => {
-  const followingProducts = followingContent?.empty ? [] : (followingContent?.products ?? [])
   const categoryProductSections = homeContent.categoryProductSections?.length
     ? toMiddleCategoryProductSections(homeContent.categoryProductSections)
     : []
@@ -203,10 +296,6 @@ const toHomeViewData = (
     directSaleProducts: homeContent.onSaleProducts.map(toHomeProductCardItem),
     upcomingAuctionProducts: homeContent.upcomingAuctionProducts.map(toHomeProductCardItem),
     followedSellers,
-    recommendedProducts:
-      followingProducts.length > 0
-        ? followingProducts.map(toHomeRecommendedProductItem)
-        : [],
     categoryProductSections,
   }
 }
@@ -319,13 +408,6 @@ const toCategorySectionId = (categoryName: string) =>
     .replace(/\s+/g, '-')
     .replace(/[^\w가-힣/-]/g, '')
     .toLowerCase()
-
-const toHomeRecommendedProductItem = (
-  product: HomeProductCardResponse,
-): HomeRecommendedProductItem => ({
-  ...toHomeProductCardItem(product),
-  recommendationReason: FOLLOWING_RECOMMENDATION_REASON,
-})
 
 const toHomeProductSaleStatus = (product: HomeProductCardResponse): HomeProductSaleStatus => {
   if (product.auctionScheduled || product.sellType === 'AUCTION_SCHEDULED') {
