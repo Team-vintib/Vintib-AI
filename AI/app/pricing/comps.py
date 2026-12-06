@@ -15,14 +15,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from app.core.config import settings
 from app.pricing import registry
 from app.pricing.schemas import CompItem, GarmentCategory, ReasonCode
+
+if TYPE_CHECKING:
+    from app.pricing.ledger import LedgerLookup
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "CompsFetch",
@@ -30,6 +37,7 @@ __all__ = [
     "CompsUnavailable",
     "InternalClipCompsSource",
     "InternalCompsSource",
+    "InternalLedgerCompsSource",
     "InternalTextCompsSource",
     "LlmWebSearchCompsSource",
     "MockCompsSource",
@@ -108,6 +116,7 @@ class CompsSource(ABC):
     상품도 매칭할 수 있게 한다(원래는 `product_id`로 BE를 재조회했는데, DRAFT 상품은
     본인 외엔 404라 가격 산정이 있어야 할 바로 그 시점에 항상 실패했다). 백엔드마다 필요한
     입력이 다르다고 호출부(`service.py`)가 분기하게 만들지 않으려고 시그니처에 다 얹는다.
+    `category`(AI 6종)는 `internal_ledger`(CH043)가 브랜드×카테고리 검색어를 만드는 데만 쓴다.
     """
 
     key: str
@@ -122,6 +131,7 @@ class CompsSource(ABC):
         product_name: str | None = None,
         brand: str | None = None,
         category_id: int | None = None,
+        category: GarmentCategory | None = None,
     ) -> CompsFetch:
         """쿼리(+선택적 이미지/product_id/원본 상품 필드)로 비교 매물을 모은다. 인프라
         오류면 `CompsUnavailable`."""
@@ -146,6 +156,7 @@ class MockCompsSource(CompsSource):
         product_name: str | None = None,
         brand: str | None = None,
         category_id: int | None = None,
+        category: GarmentCategory | None = None,
     ) -> CompsFetch:
         digest = hashlib.sha256(query.encode("utf-8")).digest()
         base = 40_000 + int.from_bytes(digest[:4], "big") % 60_000
@@ -186,6 +197,7 @@ class LlmWebSearchCompsSource(CompsSource):
         product_name: str | None = None,
         brand: str | None = None,
         category_id: int | None = None,
+        category: GarmentCategory | None = None,
     ) -> CompsFetch:
         # 키 확인을 build가 아니라 fetch에서 하는 이유: 서비스 조립은 @lru_cache라
         # build 시점에 던지면 잘못 설정된 컨테이너가 모든 요청에 500을 뱉는다.
@@ -235,6 +247,7 @@ class InternalClipCompsSource(CompsSource):
         product_name: str | None = None,
         brand: str | None = None,
         category_id: int | None = None,
+        category: GarmentCategory | None = None,
     ) -> CompsFetch:
         if not image_url:
             return CompsFetch(
@@ -319,6 +332,7 @@ class InternalCompsSource(CompsSource):
         product_name: str | None = None,
         brand: str | None = None,
         category_id: int | None = None,
+        category: GarmentCategory | None = None,
     ) -> CompsFetch:
         if product_id is None:
             return CompsFetch(
@@ -428,6 +442,7 @@ class InternalTextCompsSource(CompsSource):
         product_name: str | None = None,
         brand: str | None = None,
         category_id: int | None = None,
+        category: GarmentCategory | None = None,
     ) -> CompsFetch:
         if not product_name or category_id is None:
             return CompsFetch(
@@ -502,6 +517,129 @@ class InternalTextCompsSource(CompsSource):
         return CompsFetch(items=items, notes=notes, product_match_key=keys.strict)
 
 
+class InternalLedgerCompsSource(CompsSource):
+    """내부 매물을 먼저 찾고, 부족하면 관측 원장의 웹 시세를 읽는다(CH043). GMS 호출 없음.
+
+    1. `InternalTextCompsSource`와 같은 방법으로 내부 매물을 찾는다. `internal_text`의 최소
+       표본(3건) 이상이면 그 결과를 그대로 돌려준다.
+    2. 부족하면 원장(`ledger.py`)을 찾는다. 원장 매물이 있으면 **원장 매물만** 돌려준다 —
+       내부 호가와 웹 매물을 한 표본에 섞지 않는다.
+    3. 원장에도 없으면 근거 부족이다. 이 백엔드의 `min_comps_for_pricing`은 1이라, 3건 미만인
+       내부 매물을 그대로 넘기면 가격이 나와 버린다. 그래서 빈 목록으로 돌려준다.
+
+    `product_match_key`는 어느 단계에서 끝나든 1단계에서 계산한 값을 그대로 싣는다 — FE가
+    이 값을 BE 상품의 `matchKey`로 저장한다.
+
+    원장 조회가 실패하면(DB 오류 등) 원장에 근거가 없는 것과 같게 처리한다. 가격 산정 자체를
+    실패로 만들면 BE가 재시도한다.
+    """
+
+    key = "internal_ledger"
+
+    def __init__(
+        self,
+        config: registry.CompsSourceConfig | None = None,
+        internal: CompsSource | None = None,
+    ) -> None:
+        self._config = config or registry.comps_config(self.key)
+        self._internal = internal or InternalTextCompsSource()
+        self._internal_min_comps = registry.comps_config("internal_text")["min_comps_for_pricing"]
+
+    def fetch(
+        self,
+        query: str,
+        *,
+        image_url: str | None = None,
+        product_id: int | None = None,
+        product_name: str | None = None,
+        brand: str | None = None,
+        category_id: int | None = None,
+        category: GarmentCategory | None = None,
+    ) -> CompsFetch:
+        internal = self._internal.fetch(
+            query,
+            image_url=image_url,
+            product_id=product_id,
+            product_name=product_name,
+            brand=brand,
+            category_id=category_id,
+            category=category,
+        )
+        if len(internal.items) >= self._internal_min_comps:
+            return internal
+
+        found = self._lookup_ledger(
+            query, product_name=product_name, brand=brand, category=category
+        )
+        if found is None:
+            return CompsFetch(
+                items=[],
+                notes=["내부 매물이 부족하고, 저장해 둔 웹 중고 시세에도 해당 상품이 없습니다."],
+                reason=ReasonCode.insufficient_comps,
+                product_match_key=internal.product_match_key,
+            )
+
+        count = len(found.items)
+        collected = found.collected_on.isoformat()
+        if found.stage == "product":
+            note = f"{collected}에 수집한 웹 중고 시세 {count}건을 사용했습니다."
+        else:
+            note = (
+                "같은 상품의 시세가 없어 같은 브랜드·카테고리의 웹 시세 "
+                f"{count}건을 사용했습니다({collected} 수집)."
+            )
+        return CompsFetch(
+            items=found.items, notes=[note], product_match_key=internal.product_match_key
+        )
+
+    def _lookup_ledger(
+        self,
+        query: str,
+        *,
+        product_name: str | None,
+        brand: str | None,
+        category: GarmentCategory | None,
+    ) -> LedgerLookup | None:
+        from app.pricing import ledger
+
+        # 수집 때의 카테고리와 요청의 카테고리가 다를 수 있어 후보를 여럿 둔다(구체적인 것부터).
+        product_queries = [query]
+        if product_name:
+            product_queries += [build_query(product_name, brand), product_name]
+        try:
+            return ledger.lookup(
+                product_queries=list(dict.fromkeys(product_queries)),
+                grid_queries=self._grid_queries(product_name, brand, category),
+                limit=self._config["max_comps"],
+            )
+        except Exception:  # noqa: BLE001 — 원장 조회 실패가 job을 죽이면 안 된다
+            logger.exception("관측 원장 조회 실패 (query=%s)", query)
+            return None
+
+    @staticmethod
+    def _grid_queries(
+        product_name: str | None, brand: str | None, category: GarmentCategory | None
+    ) -> list[str]:
+        """브랜드×카테고리 검색어 후보. 브랜드가 마스터로 해석되고 카테고리가 있을 때만 나온다.
+
+        수집 때 브랜드의 한글명·영문명 중 무엇으로 검색했는지 모르므로 별칭을 모두 시도한다.
+        """
+        if category is None or category not in _CATEGORY_TERMS:
+            return []
+
+        from app.pricing import product_corpus
+        from app.pricing.product_match import resolve_brand_id
+
+        alias_map = product_corpus.get_brand_alias_map()
+        brand_id = resolve_brand_id(
+            brand_name=brand, product_name=product_name or "", brand_alias_map=alias_map
+        )
+        if brand_id is None:
+            return []
+        aliases = sorted(alias for alias, mapped in alias_map.items() if mapped == brand_id)
+        return [build_query(alias, None, category) for alias in aliases]
+
+
 def build_comps_source(key: str | None = None) -> CompsSource:
     """활성 comps 백엔드 구현체를 만든다."""
     resolved = key or registry.ACTIVE_COMPS_SOURCE
@@ -515,6 +653,8 @@ def build_comps_source(key: str | None = None) -> CompsSource:
         return InternalCompsSource()
     if resolved == "internal_text":
         return InternalTextCompsSource()
+    if resolved == "internal_ledger":
+        return InternalLedgerCompsSource()
     raise ValueError(f"등록되지 않은 comps 백엔드입니다: {resolved!r}")
 
 

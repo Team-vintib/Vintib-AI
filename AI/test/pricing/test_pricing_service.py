@@ -36,6 +36,7 @@ class _StubSource(CompsSource):
         product_name: str | None = None,
         brand: str | None = None,
         category_id: int | None = None,
+        category=None,
     ) -> CompsFetch:
         self.received_image_url = image_url
         self.received_product_id = product_id
@@ -232,6 +233,18 @@ def test_internal_backend_results_are_not_logged(monkeypatch):
     monkeypatch.setattr(store, "save_observations", lambda *a, **k: calls.append(a))
 
     _service(_StubSource(_comps(10_000, 20_000, 30_000), key="internal")).estimate(_request())
+
+    assert calls == []
+
+
+@pytest.mark.parametrize("key", ["internal_text", "internal_ledger"])
+def test_non_gms_backend_results_are_not_logged(monkeypatch, key):
+    """원장은 실제 GMS 관측만 담는다(CH043). `internal_ledger`는 원장에서 읽은 매물을
+    돌려주므로, 다시 적재하면 같은 행이 계속 불어난다."""
+    calls = []
+    monkeypatch.setattr(store, "save_observations", lambda *a, **k: calls.append(a))
+
+    _service(_StubSource(_comps(10_000, 20_000, 30_000), key=key)).estimate(_request())
 
     assert calls == []
 

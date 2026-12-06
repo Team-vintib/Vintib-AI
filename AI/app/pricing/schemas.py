@@ -66,6 +66,7 @@ class CompsSourceKey(str, Enum):
     internal_clip = "internal_clip"
     internal = "internal"
     internal_text = "internal_text"
+    internal_ledger = "internal_ledger"
 
 
 class RetailSourceKey(str, Enum):
