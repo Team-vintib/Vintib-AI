@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -15,6 +16,7 @@ import com.ssafy.backend.member.repository.MemberRepository;
 import com.ssafy.backend.product.entity.Product;
 import com.ssafy.backend.product.entity.SaleStatus;
 import com.ssafy.backend.product.repository.ProductRepository;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import com.ssafy.backend.social.dto.response.WishItemResponse;
 import com.ssafy.backend.social.dto.response.WishResponse;
 import com.ssafy.backend.social.entity.Wish;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -37,6 +40,9 @@ class WishServiceTest {
 
     private static final Long MEMBER_ID = 1L;
     private static final Long PRODUCT_ID = 10L;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @Mock
     private WishRepository wishRepository;
@@ -58,7 +64,7 @@ class WishServiceTest {
 
     @BeforeEach
     void setUp() {
-        wishService = new WishService(wishRepository, memberRepository, productRepository);
+        wishService = new WishService(wishRepository, memberRepository, productRepository, eventPublisher);
         product = Product.builder().seller(seller).title("빈티지 자켓").build();
         ReflectionTestUtils.setField(product, "id", PRODUCT_ID);
         ReflectionTestUtils.setField(product, "saleStatus", SaleStatus.ON_SALE);
@@ -75,6 +81,7 @@ class WishServiceTest {
         WishResponse response = wishService.wish(MEMBER_ID, PRODUCT_ID);
 
         assertThat(response.productId()).isEqualTo(PRODUCT_ID);
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(MEMBER_ID));
     }
 
     @Test
@@ -86,6 +93,7 @@ class WishServiceTest {
                 .isInstanceOf(CustomException.class)
                 .extracting(e -> ((CustomException) e).getErrorCode())
                 .isEqualTo(ErrorCode.WISH_ALREADY_EXISTS);
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test
@@ -117,6 +125,7 @@ class WishServiceTest {
         wishService.unwish(MEMBER_ID, PRODUCT_ID);
 
         verify(wishRepository).deleteById(wishId);
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(MEMBER_ID));
     }
 
     @Test
@@ -127,6 +136,7 @@ class WishServiceTest {
                 .isInstanceOf(CustomException.class)
                 .extracting(e -> ((CustomException) e).getErrorCode())
                 .isEqualTo(ErrorCode.WISH_NOT_FOUND);
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test

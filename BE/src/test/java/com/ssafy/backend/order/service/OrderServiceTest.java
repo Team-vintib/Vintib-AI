@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -32,6 +33,7 @@ import com.ssafy.backend.order.repository.OrderShipmentRepository;
 import com.ssafy.backend.point.service.PointService;
 import com.ssafy.backend.product.entity.Product;
 import com.ssafy.backend.product.repository.ProductRepository;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -40,6 +42,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -52,6 +55,9 @@ class OrderServiceTest {
     private static final Long ORDER_ID = 10L;
     private static final Long PRODUCT_ID = 20L;
     private static final Long LIVE_ID = 101L;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @Mock
     private OrderRepository orderRepository;
@@ -98,7 +104,8 @@ class OrderServiceTest {
     void setUp() {
         orderService = new OrderService(
                 orderRepository, orderShipmentRepository, productRepository, memberRepository, liveRepository,
-                liveProductRepository, pointService, deliveryTrackingClient, notificationCommandPort);
+                liveProductRepository, pointService, deliveryTrackingClient, notificationCommandPort,
+                eventPublisher);
     }
 
     private Product realDirectSaleProduct() {
@@ -210,6 +217,7 @@ class OrderServiceTest {
         verify(pointService).pay(eq(BUYER_ID), eq(50_000L), any());
         verify(notificationCommandPort).notify(
                 eq(seller), eq("ORDER_PAID"), any(), any(), eq("ORDER"), any());
+        verify(eventPublisher).publishEvent(new RecommendSignalChangedEvent(BUYER_ID));
     }
 
     @Test
@@ -221,6 +229,7 @@ class OrderServiceTest {
         assertThatThrownBy(() -> orderService.createOrder(BUYER_ID, new OrderCreateRequest(PRODUCT_ID, null)))
                 .isInstanceOf(CustomException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.SELF_PURCHASE_NOT_ALLOWED);
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test

@@ -24,9 +24,11 @@ import com.ssafy.backend.live.repository.LiveProductRepository;
 import com.ssafy.backend.live.repository.LiveRepository;
 import com.ssafy.backend.member.entity.Member;
 import com.ssafy.backend.member.repository.MemberRepository;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import java.time.LocalDateTime;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,6 +65,7 @@ public class AuctionService {
     private final ProductCommandPort productCommandPort;
     private final PointCommandPort pointCommandPort;
     private final NotificationCommandPort notificationCommandPort;
+    private final ApplicationEventPublisher eventPublisher;
 
     /**
      * 경매 조건을 설정한다. 결과는 {@code READY} 상태이며 시작은 별도 API(AUCT-002)가 한다.
@@ -224,6 +227,8 @@ public class AuctionService {
         pointCommandPort.holdForBid(bidderId, auction.getId(), bid.getId(), request.amount());
 
         auction.applyBid(bidderId, request.amount(), now);
+        // 추천 갱신은 커밋 후 예약만 한다(CH006) — 입찰 경로에서 AI를 기다리지 않는다.
+        eventPublisher.publishEvent(new RecommendSignalChangedEvent(bidderId));
 
         return toSnapshot(auction);
     }

@@ -32,6 +32,8 @@ class LiveRecommendationBatchTest {
 
     private static final List<LiveLineup> LINEUPS = List.of(new LiveLineup(1L, 10L, List.of(33L)));
 
+    private final RecommendMemberLock memberLock = new RecommendMemberLock();
+
     @Mock
     private RecommendSignalCollector signalCollector;
 
@@ -42,7 +44,7 @@ class LiveRecommendationBatchTest {
 
     @BeforeEach
     void setUp() {
-        batch = new LiveRecommendationBatch(signalCollector, cacheService);
+        batch = new LiveRecommendationBatch(signalCollector, cacheService, memberLock);
     }
 
     @Test
@@ -127,5 +129,36 @@ class LiveRecommendationBatchTest {
         first.join(5_000);
         batch.refreshAll();
         verify(cacheService, times(2)).loadLineups(any());
+    }
+
+    @Test
+    void 즉시_갱신이_잡고_있는_회원은_건너뛰고_연속_실패로도_세지_않는다() {
+        given(cacheService.loadLineups(any())).willReturn(LINEUPS);
+        given(signalCollector.findTargetMemberIds(any()))
+                .willReturn(new TreeSet<>(Set.of(1L, 2L, 3L, 4L, 5L, 6L)));
+        given(cacheService.refresh(anyLong(), eq(LINEUPS), any())).willReturn(RefreshOutcome.FAILED);
+        memberLock.tryLock(3L); // 행동 직후 갱신(CH006)이 3번 회원을 계산 중이다.
+
+        batch.refreshAll();
+
+        // 1·2 실패 → 3 건너뜀(연속 실패 2에서 그대로) → 4·5·6 실패로 5명 연속이 되어 6에서 멈춘다.
+        verify(cacheService, never()).refresh(eq(3L), anyList(), any());
+        verify(cacheService, times(5)).refresh(anyLong(), eq(LINEUPS), any());
+        verify(cacheService).refresh(eq(6L), eq(LINEUPS), any());
+        // 남이 쥔 잠금은 건드리지 않는다.
+        assertThat(memberLock.tryLock(3L)).isFalse();
+    }
+
+    @Test
+    void 회원_갱신이_예외로_끝나도_잠금을_풀어_다음_갱신이_그_회원을_계산할_수_있다() {
+        given(cacheService.loadLineups(any())).willReturn(LINEUPS);
+        given(signalCollector.findTargetMemberIds(any())).willReturn(Set.of(1L, 2L));
+        given(cacheService.refresh(eq(1L), eq(LINEUPS), any())).willThrow(new IllegalStateException("db error"));
+        given(cacheService.refresh(eq(2L), eq(LINEUPS), any())).willReturn(RefreshOutcome.SUCCESS);
+
+        batch.refreshAll();
+
+        assertThat(memberLock.tryLock(1L)).isTrue();
+        assertThat(memberLock.tryLock(2L)).isTrue();
     }
 }

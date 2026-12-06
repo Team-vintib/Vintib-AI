@@ -7,12 +7,14 @@ import com.ssafy.backend.member.entity.Member;
 import com.ssafy.backend.member.repository.MemberRepository;
 import com.ssafy.backend.product.entity.Product;
 import com.ssafy.backend.product.repository.ProductRepository;
+import com.ssafy.backend.recommend.event.RecommendSignalChangedEvent;
 import com.ssafy.backend.social.dto.response.WishItemResponse;
 import com.ssafy.backend.social.dto.response.WishResponse;
 import com.ssafy.backend.social.entity.Wish;
 import com.ssafy.backend.social.entity.WishId;
 import com.ssafy.backend.social.repository.WishRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -28,6 +30,7 @@ public class WishService {
     private final WishRepository wishRepository;
     private final MemberRepository memberRepository;
     private final ProductRepository productRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
     public WishResponse wish(Long memberId, Long productId) {
@@ -44,6 +47,7 @@ public class WishService {
                 .orElseThrow(() -> new CustomException(ErrorCode.USER_NOT_FOUND));
 
         Wish wish = wishRepository.save(Wish.builder().member(member).product(product).build());
+        eventPublisher.publishEvent(new RecommendSignalChangedEvent(memberId));
         return WishResponse.of(wish);
     }
 
@@ -54,6 +58,8 @@ public class WishService {
             throw new CustomException(ErrorCode.WISH_NOT_FOUND);
         }
         wishRepository.deleteById(wishId);
+        // 찜 해제도 추천 신호·제외 목록을 바꾼다(CH006).
+        eventPublisher.publishEvent(new RecommendSignalChangedEvent(memberId));
     }
 
     public PageResponse<WishItemResponse> getWishList(Long memberId, Pageable pageable) {
