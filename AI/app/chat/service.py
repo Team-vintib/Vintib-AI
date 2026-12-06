@@ -13,10 +13,19 @@ AI는 판정만 하고 실제 차단/숨김은 BE가 집행한다. 이유는 설
 torch가 없어서다. `Retriever`/`AnswerGenerator`(`app/chat/faq.py`) 인터페이스는 이제 평가
 파이프라인(`app/chat/evaluation.py`) 전용이고 이 서비스는 더 이상 참조하지 않는다.
 
+**채팅 에이전트(CH042 1단계)는 이 흐름에 두 가지를 더한다.** 기존 동작은 빼지 않는다.
+
+- 1층(`app/chat/agent.py`): 질문 1건이 상품 카드·정책 문서로 답할 수 있는 항목이면, 묶음 크기와
+  상관없이 틀 문장 답을 답변 저장소에 바로 넣는다. 모델을 쓰지 않는다. 1층이 기권하면 아래의
+  기존 흐름(묶음 2건 이상 → 워커)이 그대로 돈다. 항목 규칙은 판정 안에서 돌고(문자열 처리뿐),
+  seed 문서를 읽는 일은 응답 이후로 미룬다.
+- 근거 이탈 검사(`app/chat/grounding.py`): 워커가 만든 답에 근거 문서에 없는 숫자가 있으면 그
+  답을 버리고 근거 원문을 답으로 쓴다.
+
 `get_chat_service()`의 조립부가 **유일한 구현 스왑 지점**이다.
 
 설계: .claude/plans/ai/003-live-comment-moderation-prototype.md,
-.claude/plans/ai/009-chat-rag-generator.md
+.claude/plans/ai/009-chat-rag-generator.md, docs/plans/AI/CH042-chat-agent.md
 """
 
 from __future__ import annotations
@@ -27,12 +36,15 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import lru_cache
 
-from app.chat import rag_store, registry
+from app.chat import grounding, rag_store, registry
+from app.chat.agent import Outcome, Tier1Agent, ticket_for
+from app.chat.agent_slots import SlotMatch
 from app.chat.answers import AnswerNotFound, AnswerStore, build_answer_store
 from app.chat.classifier import AbuseClassifier, build_classifier
 from app.chat.faq import Cluster, QuestionClusterer, QuestionDetector
 from app.chat.schemas import (
     AnswerListResponse,
+    AnswerSource,
     FaqAnswer,
     ModerateRequest,
     ModerateResponse,
@@ -66,6 +78,8 @@ class ChatModerationService:
         answer_store: AnswerStore,
         *,
         timeout_tracker: UserTimeoutTracker | None = None,
+        agent: Tier1Agent | None = None,
+        grounding_check: bool = registry.GROUNDING_CHECK_ENABLED,
         abuse_threshold: float = registry.ABUSE_THRESHOLD,
         min_cluster_size: int = registry.MIN_CLUSTER_SIZE,
         candidate_limit: int = registry.CHAT_RAG_CANDIDATE_LIMIT,
@@ -80,6 +94,9 @@ class ChatModerationService:
         self._clusterer = clusterer
         self._answers = answer_store
         self._timeouts = timeout_tracker or UserTimeoutTracker()
+        # 채팅 에이전트 1층. 없으면(None) 1층 없이 CH042 이전과 똑같이 동작한다.
+        self._agent = agent
+        self._grounding_check = grounding_check
         self._abuse_threshold = abuse_threshold
         self._min_cluster_size = min_cluster_size
         self._candidate_limit = candidate_limit
@@ -149,36 +166,41 @@ class ChatModerationService:
                 None,
             )
 
+        # 1층 항목 규칙. 문자열 처리뿐이라 판정 안에서 돈다. 실제 답변(seed 문서 읽기)은 응답 뒤로 미룬다.
+        slot_match = self._agent.classify(request.content) if self._agent is not None else None
+
+        enqueue_job: Callable[[], None] | None = None
+        verdict, reason, ticket = Verdict.normal, "clean", None
         if self._questions.is_question(request.content):
             cluster = self._clusterer.add(request.live_id, request.content)
             if cluster.size >= self._min_cluster_size:
-                deferred = self._make_enqueue_job(cluster)
-                return (
-                    self._response(
-                        request,
-                        Verdict.repeated_question,
-                        ModerationAction.pass_,
-                        "question_repeated",
-                        abuse=abuse.score,
-                        spam_score=spam.score,
-                        started=started,
-                        ticket=cluster.ticket,
-                    ),
-                    deferred,
+                enqueue_job = self._make_enqueue_job(cluster)
+                verdict, reason, ticket = (
+                    Verdict.repeated_question,
+                    "question_repeated",
+                    cluster.ticket,
                 )
             # 처음 나온 질문은 아직 "반복"이 아니다 — 통과시키고 클러스터만 열어 둔다.
+
+        deferred = enqueue_job
+        if slot_match is not None:
+            # 1층이 답하면 워커로 보내지 않는다. 기권하면 위에서 정한 기존 흐름이 그대로 돈다.
+            deferred = self._make_agent_job(
+                request.live_id, request.content, slot_match, fallback=enqueue_job
+            )
 
         return (
             self._response(
                 request,
-                Verdict.normal,
+                verdict,
                 ModerationAction.pass_,
-                "clean",
+                reason,
                 abuse=abuse.score,
                 spam_score=spam.score,
                 started=started,
+                ticket=ticket,
             ),
-            None,
+            deferred,
         )
 
     def _response(
@@ -204,6 +226,52 @@ class ChatModerationService:
             mute_remaining_seconds=mute_remaining_seconds,
             latency_ms=round((time.perf_counter() - started) * 1000, 3),
         )
+
+    # -- 채팅 에이전트 1층(CH042) --------------------------------------------
+    def _make_agent_job(
+        self,
+        live_id: int,
+        question: str,
+        match: SlotMatch,
+        *,
+        fallback: Callable[[], None] | None,
+    ) -> Callable[[], None]:
+        def job() -> None:
+            if not self._try_agent_answer(live_id, question, match) and fallback is not None:
+                fallback()
+
+        return job
+
+    def _try_agent_answer(self, live_id: int, question: str, match: SlotMatch) -> bool:
+        """1층 답변을 시도한다. 이 질문을 1층이 맡았으면(답했거나 방금 같은 답을 냈으면) `True`.
+
+        `False`면 기권이다 — 호출부가 기존 흐름(워커)으로 넘긴다. seed 문서를 읽다가 실패해도
+        기권으로 본다. 1층은 더하기만 하는 층이라 실패가 기존 동작을 막으면 안 된다.
+        """
+        assert self._agent is not None
+        try:
+            outcome, found = self._agent.answer(live_id, question, match)
+        except Exception:  # noqa: BLE001 — DB 장애 등. 기권하고 기존 흐름으로 넘긴다
+            logger.exception("채팅 에이전트 1층 답변 실패(live_id=%s) — 기권", live_id)
+            return False
+        if outcome is Outcome.abstained or found is None:
+            return outcome is Outcome.suppressed
+
+        source_id = str(found.doc_id) if found.doc_id is not None else f"policy:{found.slot}"
+        self._answers.save(
+            FaqAnswer(
+                ticket=ticket_for(live_id, found.key),
+                live_id=live_id,
+                question=question,
+                cluster_size=1,
+                answer=found.answer,
+                grounded=True,
+                grounding_score=1.0,
+                sources=[AnswerSource(doc_id=source_id, score=1.0)],
+                created_at=datetime.now(UTC),
+            )
+        )
+        return True
 
     # -- 답변 생성: chat_rag job 큐 -----------------------------------------
     def _make_enqueue_job(self, cluster: Cluster) -> Callable[[], None]:
@@ -257,6 +325,29 @@ class ChatModerationService:
             ttl_seconds=self._job_ttl_seconds,
         )
 
+    def check_generated_answer(
+        self, answer: str, sources: list[dict], docs: list[dict]
+    ) -> str | None:
+        """워커가 만든 답의 근거 이탈 검사(CH042 1.5). 쓸 답을 돌려주고, 버려야 하면 `None`.
+
+        `sources`는 워커 결과의 출처(`doc_id`), `docs`는 그 job에 실어 보낸 후보 문서다. 근거
+        원문은 DB에서 다시 읽지 않고 job에 실린 문서에서 찾는다 — 워커가 본 것과 같은 글이다.
+
+        - 답의 숫자가 전부 근거에 있으면 답을 그대로 쓴다. 숫자가 없는 답도 그대로 쓴다.
+        - 근거에 없는 숫자가 있으면 답을 버리고 첫 출처 문서의 원문을 답으로 쓴다.
+        - 출처 문서를 찾을 수 없는데 답에 숫자가 있으면 확인할 수 없으므로 버린다.
+        """
+        if not self._grounding_check:
+            return answer
+        by_id = {str(doc.get("id")): doc.get("content") or "" for doc in docs}
+        evidence = [by_id[str(s.get("doc_id"))] for s in sources if str(s.get("doc_id")) in by_id]
+        if not evidence:
+            return answer if not grounding.extract_numbers(answer) else None
+        if grounding.is_grounded(answer, " ".join(evidence)):
+            return answer
+        logger.info("근거에 없는 숫자가 있는 답변을 근거 원문으로 대체함")
+        return evidence[0]
+
     def save_generated_answer(self, answer: FaqAnswer) -> None:
         """`chat_rag` job 결과가 근거 있음(`grounded`)일 때 게이트웨이가 호출한다."""
         self._answers.save(answer)
@@ -279,6 +370,8 @@ class ChatModerationService:
         없다(`rag_store.py` 모듈 docstring 참고).
         """
         rag_store.save_document(live_id, source_type="seed", content=content)
+        if self._agent is not None:
+            self._agent.invalidate_cards(live_id)  # 새 상품이 다음 질문부터 1층 카드에 잡히게
 
     def clear_documents(self, live_id: int) -> int:
         """방송 종료 시 근거 문서를 전부 지운다(CH026 후속) — BE `LiveCleanupHook`이 호출한다.
@@ -295,6 +388,8 @@ class ChatModerationService:
         self._clusterer.clear_live(live_id)
         self._answers.clear_live(live_id)
         self._timeouts.clear_live(live_id)
+        if self._agent is not None:
+            self._agent.clear_live(live_id)
         for ticket in [t for t, (lid, _) in self._pending.items() if lid == live_id]:
             del self._pending[ticket]
         self._spam.prune()
@@ -309,6 +404,21 @@ class ChatModerationService:
     def get_answer(self, ticket: str) -> FaqAnswer:
         """없으면 `AnswerNotFound` — 미생성이거나 근거 부족으로 생성되지 않은 경우."""
         return self._answers.get(ticket)
+
+
+def _load_seed_documents(live_id: int) -> list[tuple[int, str]]:
+    docs = rag_store.fetch_seed_documents(live_id, limit=registry.AGENT_SEED_LIMIT)
+    return [(doc.id, doc.content) for doc in docs]
+
+
+def build_tier1_agent() -> Tier1Agent:
+    """운영 설정의 채팅 에이전트 1층. seed 문서는 RAG 저장소에서 읽는다."""
+    return Tier1Agent(
+        _load_seed_documents,
+        cooldown_seconds=registry.AGENT_ANSWER_COOLDOWN_SECONDS,
+        max_per_minute=registry.AGENT_MAX_ANSWERS_PER_MINUTE,
+        card_cache_seconds=registry.AGENT_CARD_CACHE_SECONDS,
+    )
 
 
 @lru_cache
@@ -327,4 +437,5 @@ def get_chat_service() -> ChatModerationService:
             similarity_threshold=registry.embedder_config()["cluster_similarity"]
         ),
         answer_store=build_answer_store(),
+        agent=build_tier1_agent() if registry.AGENT_TIER1_ENABLED else None,
     )
