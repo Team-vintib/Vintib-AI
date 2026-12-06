@@ -226,3 +226,72 @@ def test_build_attribute_extractor_returns_llm():
 def test_build_attribute_extractor_rejects_unknown_key():
     with pytest.raises(ValueError, match="등록되지 않은"):
         build_attribute_extractor("없는추출기")
+
+
+# --- CH040 보강 2: 추론 part·잘린 응답 ------------------------------------------
+
+
+def test_extraction_text_skips_thought_parts():
+    from app.pricing.attribute_extraction import (
+        extraction_response_text,
+        parse_extraction_response,
+    )
+
+    response = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"text": "추론 {중괄호} 섞임", "thought": True},
+                        {"text": '{"brand": "B", "keywords": ["k"]}'},
+                    ]
+                },
+                "finishReason": "STOP",
+            }
+        ]
+    }
+    assert extraction_response_text(response) == '{"brand": "B", "keywords": ["k"]}'
+    assert parse_extraction_response(response) == {"brand": "B", "keywords": ["k"]}
+
+
+def test_parse_returns_none_when_truncated_by_max_tokens():
+    from app.pricing.attribute_extraction import extraction_finish_reason, parse_extraction_response
+
+    response = {
+        "candidates": [
+            {
+                "content": {"parts": [{"text": '{"brand": "B", "keywords": ["k"]}'}]},
+                "finishReason": "MAX_TOKENS",
+            }
+        ]
+    }
+    assert extraction_finish_reason(response) == "MAX_TOKENS"
+    assert parse_extraction_response(response) is None
+    assert extraction_finish_reason({}) is None
+
+
+def test_llm_extractor_falls_back_when_truncated(monkeypatch):
+    from app.core.config import settings
+    from app.pricing import gms
+
+    monkeypatch.setattr(settings, "gms_api_key", "fake-key")
+    calls: list[dict] = []
+
+    def _fake(**kwargs):
+        calls.append(kwargs)
+        return {
+            "candidates": [
+                {
+                    "content": {"parts": [{"text": '{"brand": "", "keywords": ["엉뚱"]}'}]},
+                    "finishReason": "MAX_TOKENS",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(gms, "generate_content", _fake)
+    result = LlmAttributeExtractor().extract(
+        product_name="리바이스 501 빈티지", brand_name=None, brand_alias_map=_ALIAS_MAP
+    )
+    assert calls[0]["max_output_tokens"] == 2048
+    assert "엉뚱" not in result.tokens  # 정규식 폴백
+    assert "501" in result.tokens
