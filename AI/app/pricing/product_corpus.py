@@ -11,7 +11,7 @@ CH030-pricing-text-match.md`) 이 모듈이 `GET /api/products`를 카테고리�
 "조회 후 갱신/삽입" 방식으로 upsert한다. 덕분에 `store.py`처럼 인메모리 SQLite로도 그대로
 테스트할 수 있다.
 
-브랜드 별칭 사전(`GET /api/brands`)은 `get_brand_alias_map()`이 프로세스 수명 동안 캐시한다
+브랜드 별칭 사전(`GET /api/brands`)은 `get_brand_alias_map()`이 성공한 결과만 프로세스 수명 동안 캐시한다
 (21개 고정 마스터라 자주 안 바뀐다 — 바뀌면 `get_brand_alias_map.cache_clear()`로 강제 갱신).
 
 설계: docs/plans/AI/CH030-pricing-text-match.md
@@ -19,9 +19,10 @@ CH030-pricing-text-match.md`) 이 모듈이 `GET /api/products`를 카테고리�
 
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import lru_cache
 
 from sqlalchemy import DateTime, Integer, String, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -87,25 +88,59 @@ def init_schema() -> None:
         Base.metadata.create_all(conn)
 
 
-@lru_cache
+# 브랜드 목록 조회가 실패했을 때 다시 시도하기까지 기다리는 시간(초). 실패를 프로세스 수명
+# 동안 캐시하면 BE가 잠깐 내려가 있던 것만으로 재시작 전까지 브랜드를 하나도 못 알아본다(CH045).
+BRAND_ALIAS_RETRY_SECONDS = 60.0
+
+_alias_lock = threading.Lock()
+_alias_cache: dict[str, int] | None = None
+_alias_failed_at: float | None = None
+
+
 def get_brand_alias_map() -> dict[str, int]:
     """`GET /api/brands`를 `{정규화된 name/nameEn: brand_id}` 사전으로 캐시한다.
 
     조회 실패는 빈 사전 — 브랜드 파싱이 안 되는 것뿐이고 매칭 자체를 막지 않는다
     (`resolve_brand_id()`가 이 경우 `brand_id=None`으로 처리, `be_client.fetch_product()`와
-    같은 관용 원칙). 21개 고정 마스터라 프로세스 수명 동안 재조회하지 않는다 — 강제 갱신은
-    `get_brand_alias_map.cache_clear()`.
+    같은 관용 원칙). 21개 고정 마스터라 **성공한 결과는** 프로세스 수명 동안 재조회하지 않는다 —
+    강제 갱신은 `get_brand_alias_map.cache_clear()`.
+
+    **실패는 캐시하지 않는다**(CH045). `BRAND_ALIAS_RETRY_SECONDS`가 지나면 다시 조회한다 —
+    그 사이의 요청은 BE를 다시 부르지 않고 빈 사전을 받는다(요청마다 타임아웃을 기다리지 않게).
     """
-    brands = be_client.fetch_brands()
-    if brands is None:
-        return {}
-    alias_map: dict[str, int] = {}
-    for brand in brands:
-        if brand.name:
-            alias_map[brand.name.strip().lower()] = brand.brand_id
-        if brand.name_en:
-            alias_map[brand.name_en.strip().lower()] = brand.brand_id
-    return alias_map
+    global _alias_cache, _alias_failed_at
+    with _alias_lock:
+        if _alias_cache is not None:
+            return _alias_cache
+        if (
+            _alias_failed_at is not None
+            and time.monotonic() - _alias_failed_at < BRAND_ALIAS_RETRY_SECONDS
+        ):
+            return {}
+        brands = be_client.fetch_brands()
+        if brands is None:
+            _alias_failed_at = time.monotonic()
+            return {}
+        alias_map: dict[str, int] = {}
+        for brand in brands:
+            if brand.name:
+                alias_map[brand.name.strip().lower()] = brand.brand_id
+            if brand.name_en:
+                alias_map[brand.name_en.strip().lower()] = brand.brand_id
+        _alias_cache = alias_map
+        _alias_failed_at = None
+        return alias_map
+
+
+def _clear_brand_alias_cache() -> None:
+    global _alias_cache, _alias_failed_at
+    with _alias_lock:
+        _alias_cache = None
+        _alias_failed_at = None
+
+
+# `lru_cache`를 쓰던 때의 호출부(`get_brand_alias_map.cache_clear()`)를 그대로 둔다.
+get_brand_alias_map.cache_clear = _clear_brand_alias_cache  # type: ignore[attr-defined]
 
 
 def refresh_category(category_id: int, *, page_size: int = 100) -> int:

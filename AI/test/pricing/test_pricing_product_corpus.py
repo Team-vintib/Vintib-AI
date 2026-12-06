@@ -65,6 +65,30 @@ def test_brand_alias_map_empty_when_be_unavailable(sqlite_corpus, monkeypatch):
     assert sqlite_corpus.get_brand_alias_map() == {}
 
 
+def test_brand_alias_map_failure_is_not_cached_forever(sqlite_corpus, monkeypatch):
+    """BE가 잠깐 내려가 있던 것만으로 재시작 전까지 브랜드를 못 알아보면 안 된다(CH045)."""
+    calls = []
+
+    def _fetch(**_):
+        calls.append(1)
+        if len(calls) == 1:
+            return None
+        return [be_client.BeBrand(brand_id=1, name="테스트브랜드", name_en="Test Brand")]
+
+    monkeypatch.setattr(be_client, "fetch_brands", _fetch)
+
+    assert sqlite_corpus.get_brand_alias_map() == {}
+    # 재시도 간격 안에서는 BE를 다시 부르지 않는다(요청마다 타임아웃을 기다리지 않게).
+    assert sqlite_corpus.get_brand_alias_map() == {}
+    assert len(calls) == 1
+
+    monkeypatch.setattr(product_corpus, "BRAND_ALIAS_RETRY_SECONDS", 0.0)
+    assert sqlite_corpus.get_brand_alias_map() == {"테스트브랜드": 1, "test brand": 1}
+    # 성공한 결과는 다시 조회하지 않는다.
+    sqlite_corpus.get_brand_alias_map()
+    assert len(calls) == 2
+
+
 # --- refresh_category ----------------------------------------------------------
 
 
