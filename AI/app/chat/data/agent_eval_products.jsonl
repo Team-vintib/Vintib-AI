@@ -1,0 +1,101 @@
+{"product_id": 1, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "Brunello Cucinelli BC 로고 반팔 티셔츠, 상태등급 S, 소재 Cotton 100%, 실측치수는 총장 62cm, 어깨너비 47cm, 가슴단면 48cm, 소매길이 36cm입니다. 가격은 330000원입니다."}
+{"product_id": 2, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "Maison Kitsuné 더블 모노크롬 폭스 헤드 패치 클래식 티셔츠 블랙, 상태등급 S, 소재 Cotton 100%, 실측치수는 총장 59cm, 어깨너비 39cm, 가슴단면 48cm, 소매길이 43cm입니다. 가격은 85000원입니다."}
+{"product_id": 3, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "메종 키츠네 더블 폭스 헤드 패치 폴로 반팔 셔츠 블랙, 상태등급 B, 소재 Cotton 100%, 실측치수는 총장 64cm, 어깨너비 40cm, 가슴단면 44cm입니다. 가격은 65000원입니다."}
+{"product_id": 4, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "Maison Margiela 18FW PVC 패치 데님팬츠 (Maison Margiela), 상태등급 B, 소재 Cotton 100%, 실측치수는 총장 97cm, 허리단면 38cm, 허벅지단면 26cm, 밑위 31cm, 밑단 25cm입니다. 가격은 320000원입니다."}
+{"product_id": 5, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "Diesel Safado 딥 인디고 데님팬츠, 상태등급 B, 소재 면 98%, 스판덱스 2%, 실측치수는 총장 109cm, 허리단면 38cm, 허벅지단면 30cm, 밑위 33cm, 밑단 18cm입니다. 가격은 78000원입니다."}
+{"product_id": 6, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "90’s 히스테릭 글래머 아카이브 패치워크, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 108cm, 허리단면 35cm, 허벅지단면 32cm, 밑위 29cm, 밑단 18cm입니다. 가격은 195000원입니다."}
+{"product_id": 7, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "guess X hysteric glamour 청반바지 26, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 100cm, 허리단면 36cm, 허벅지단면 31cm, 밑위 25cm, 밑단 19cm입니다. 가격은 200000원입니다."}
+{"product_id": 8, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "준야와타나베 카프리 기장 팬츠, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 97cm, 허리단면 39cm, 허벅지단면 31cm, 밑위 27cm, 밑단 21cm입니다. 가격은 250000원입니다."}
+{"product_id": 9, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "XS) 준야와타나베 빈티지 레이어드 데님팬츠, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 93cm, 허리단면 40cm, 허벅지단면 29cm, 밑위 32cm, 밑단 21cm입니다. 가격은 180000원입니다."}
+{"product_id": 10, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "앤더슨벨 패치워크 와이드 데님 팬츠, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 108cm, 허리단면 34cm, 허벅지단면 31cm, 밑위 32cm, 밑단 27cm입니다. 가격은 120000원입니다."}
+{"product_id": 11, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "리메이크 Levi's 데님 (Levi's), 상태등급 S, 소재 Cotton 100%, 실측치수는 총장 104cm, 허리단면 42cm, 허벅지단면 32cm, 밑위 32cm, 밑단 26cm입니다. 가격은 80000원입니다."}
+{"product_id": 12, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "에비수 새상품 진청 빅 다이콕 데님 팬츠 청바지 30, 상태등급 S, 소재 Cotton 100%, 실측치수는 총장 110cm, 허리단면 38cm, 허벅지단면 26cm, 밑위 25cm, 밑단 18cm입니다. 가격은 180000원입니다."}
+{"product_id": 13, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "BBC 아이스크림 개바지, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 98cm, 허리단면 38cm, 허벅지단면 27cm, 밑위 28cm, 밑단 20cm입니다. 가격은 320000원입니다."}
+{"product_id": 14, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "실리크롬 목걸이 급처 정품, 상태등급 A, 소재 실리콘. 가격은 250000원입니다."}
+{"product_id": 15, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "[US8] 크롬하츠 키퍼링 실버, 상태등급 S, 소재 실버 925. 가격은 3700000원입니다."}
+{"product_id": 16, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "나이키 슈프림 14k 골드 링 반지 박효신 (Nike), 상태등급 A, 소재 14k 금. 가격은 800000원입니다."}
+{"product_id": 17, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "Distressed grunge t-shirts, 상태등급 S, 소재 Cotton 100%, 실측치수는 총장 74cm, 어깨너비 44cm, 가슴단면 55cm, 소매길이 43cm입니다. 가격은 55000원입니다."}
+{"product_id": 18, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "90's mood grunge distressed tees (긴팔 포함), 상태등급 S, 소재 Cotton 100%, 실측치수는 총장 63cm, 어깨너비 39cm, 가슴단면 60cm, 소매길이 41cm입니다. 가격은 93000원입니다."}
+{"product_id": 19, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "Harley Davidson Cap (Harley Davidson), 상태등급 A, 소재 Cotton 100%. 가격은 80100원입니다."}
+{"product_id": 20, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "국내 유일 y2k 야후 보스톤백 더플백, 상태등급 A, 소재 Cotton / Poly. 가격은 87000원입니다."}
+{"product_id": 21, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 아이보리 여성가디건 55~55반, 상태등급 S, 실측치수는 총장 67cm, 어깨너비 48cm, 가슴단면 63cm, 소매길이 62cm입니다. 가격은 245500원입니다."}
+{"product_id": 22, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "톰브라운 밀라노스티치 가디건 4사이즈, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 92cm, 어깨너비 44cm, 가슴단면 55cm, 소매길이 56cm입니다. 가격은 600000원입니다."}
+{"product_id": 23, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "AMI 아미 빅하트 로고 가디건 베이지(L), 상태등급 S, 소재 Wool 100%, 실측치수는 총장 91cm, 어깨너비 54cm, 가슴단면 56cm, 소매길이 57cm입니다. 가격은 350000원입니다."}
+{"product_id": 24, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "Thom Browne 톰브라운 히든삼선 타탄체크 셔츠 1, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 70cm, 어깨너비 51cm, 가슴단면 51cm, 소매길이 33cm입니다. 가격은 250000원입니다."}
+{"product_id": 25, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "[M] 폴로랄프로렌 릴렉스 플리스 라인 트러커 자켓 새상품 (Polo Ralph Lauren), 상태등급 S, 실측치수는 총장 62cm, 어깨너비 17cm, 가슴단면 56cm, 소매길이 64cm입니다. 가격은 250000원입니다."}
+{"product_id": 26, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "미군 장교 트렌치코트 L-XL, 상태등급 B, 소재 면 혼방, 실측치수는 총장 85cm, 어깨너비 45cm, 가슴단면 62cm, 소매길이 59cm입니다. 가격은 88000원입니다."}
+{"product_id": 27, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "쇼트 블레이저 xl, 상태등급 A, 소재 울 혼방, 실측치수는 총장 82cm, 어깨너비 49cm, 가슴단면 63cm, 소매길이 60cm입니다. 가격은 130000원입니다."}
+{"product_id": 28, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "아비렉스 빅 로고 스펠아웃 밀리터리 캠프 봄버 자켓, 상태등급 A, 실측치수는 총장 65cm, 어깨너비 53cm, 가슴단면 54cm, 소매길이 64cm입니다. 가격은 300000원입니다."}
+{"product_id": 29, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "잔스포츠백팩, 상태등급 A, 소재 나일론 혼방. 가격은 150000원입니다."}
+{"product_id": 30, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "밀라숀 넥타이 리폼 스카프, 상태등급 A, 소재 실크 100%. 가격은 80000원입니다."}
+{"product_id": 31, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "나비 타이, 상태등급 S, 소재 Silk 100%. 가격은 35000원입니다."}
+{"product_id": 32, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "크롬하츠 blueher 블랙&블루, 상태등급 A. 가격은 3000000원입니다."}
+{"product_id": 33, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "[280] 아디다스 x 스포티 앤 리치 삼바 버건디 (Adidas), 상태등급 A, 소재 가죽/스웨이드. 가격은 98000원입니다."}
+{"product_id": 34, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "나이키 x 슈프림 에어포스 1 로우 블랙 (Nike), 상태등급 B, 소재 Leather. 가격은 130000원입니다."}
+{"product_id": 35, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "aa 나이키 에어조던 와이낫제로5 농구화 285 (Nike), 상태등급 A, 소재 Synthetic / Mesh. 가격은 28500원입니다."}
+{"product_id": 36, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "290.컨버스 x 스투시 척70 하이 플루메리아 핑크 (Converse), 상태등급 S, 소재 캔버스. 가격은 175000원입니다."}
+{"product_id": 37, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "아디다스 베이프 포럼84 로우 그린 카모 (Adidas), 상태등급 A, 소재 Leather / Suede. 가격은 150000원입니다."}
+{"product_id": 38, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "생로랑 SL 816 Black, 상태등급 S, 소재 아세테이트. 가격은 380000원입니다."}
+{"product_id": 39, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "YSL 생로랑 반지갑, 상태등급 B, 소재 가죽. 가격은 105000원입니다."}
+{"product_id": 40, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 골프 폭스헤드 pk XXL(105~110) 새상품, 상태등급 S, 소재 Cotton 100%, 실측치수는 총장 72cm, 어깨너비 47cm, 가슴단면 62cm, 소매길이 22cm입니다. 가격은 150000원입니다."}
+{"product_id": 41, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 더블 모노크롬 폭스XL, 상태등급 A, 소재 면 100%, 실측치수는 총장 70cm, 어깨너비 43cm, 가슴단면 53cm, 소매길이 30cm입니다. 가격은 50000원입니다."}
+{"product_id": 42, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 더블 폭스 반팔티 그레이, 상태등급 A, 소재 Cotton, 실측치수는 총장 61cm, 어깨너비 38cm, 가슴단면 54cm, 소매길이 35cm입니다. 가격은 59000원입니다."}
+{"product_id": 43, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 더블폭스 반팔 티셔츠, 상태등급 B, 소재 Cotton, 실측치수는 총장 72cm, 가슴단면 55cm입니다. 가격은 45000원입니다."}
+{"product_id": 44, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 반팔, 상태등급 A, 소재 Cotton, 실측치수는 총장 71cm, 어깨너비 46cm, 가슴단면 49cm, 소매길이 31cm입니다. 가격은 50000원입니다."}
+{"product_id": 45, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 폭스 반팔티 블랙 L, 상태등급 S, 소재 Cotton, 실측치수는 총장 66cm, 어깨너비 44cm, 가슴단면 61cm, 소매길이 36cm입니다. 가격은 49000원입니다."}
+{"product_id": 46, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 OW011CFKJ7026 ANTHRACITE 더블폭스헤드 반팔티셔츠 블랙, 상태등급 A, 소재 Cotton, 실측치수는 총장 60cm, 어깨너비 44cm, 가슴단면 47cm, 소매길이 57cm입니다. 가격은 80000원입니다."}
+{"product_id": 47, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "리바이스 517, 상태등급 B, 소재 면 100%, 실측치수는 총장 101cm, 허리단면 35cm, 허벅지단면 31cm, 밑위 33cm, 밑단 25cm입니다. 가격은 85000원입니다."}
+{"product_id": 48, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "리바이스 517, 상태등급 C, 소재 Cotton 100%, 실측치수는 총장 107cm, 허리단면 39cm, 허벅지단면 27cm, 밑위 33cm, 밑단 26cm입니다. 가격은 83000원입니다."}
+{"product_id": 49, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "리바이스 517 현행 부츠컷 데님, 상태등급 S, 소재 Cotton 100%, 실측치수는 총장 109cm, 허리단면 43cm, 허벅지단면 31.5cm, 밑단 24cm입니다. 가격은 8500원입니다."}
+{"product_id": 50, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "[00's] Levi's 517 Boot cut, 상태등급 B, 소재 면 100%, 실측치수는 총장 105cm, 허리단면 38cm, 허벅지단면 30cm, 밑위 28cm, 밑단 25cm입니다. 가격은 145000원입니다."}
+{"product_id": 51, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "00's Levi's 517 부츠컷 데님, 상태등급 B, 소재 Cotton 100%, 실측치수는 총장 97cm, 허리단면 42cm, 허벅지단면 33cm, 밑위 27cm, 밑단 21cm입니다. 가격은 120000원입니다."}
+{"product_id": 52, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "리바이스 517 데님 팬츠, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 104cm, 허리단면 43cm, 허벅지단면 32cm, 밑위 37cm, 밑단 22cm입니다. 가격은 92900원입니다."}
+{"product_id": 53, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "00s 리바이스 517 (멕시코) w38, 상태등급 B, 소재 면 100%, 실측치수는 총장 111cm, 허리단면 48.5cm, 허벅지단면 33cm, 밑위 32cm, 밑단 26cm입니다. 가격은 141000원입니다."}
+{"product_id": 54, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "리바이스 517 부츠컷 데님 팬츠, 상태등급 B, 소재 Cotton 100%, 실측치수는 총장 112cm, 허리단면 42cm, 허벅지단면 32cm입니다. 가격은 99000원입니다."}
+{"product_id": 55, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "00s 리바이스 517-03 (재팬) w29, 상태등급 B, 소재 Cotton 100%, 실측치수는 총장 99cm, 허리단면 37cm, 허벅지단면 26cm, 밑위 24cm, 밑단 23cm입니다. 가격은 140000원입니다."}
+{"product_id": 56, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "미제 올드 리바이스 517 36(실34), 상태등급 B, 소재 면 100%, 실측치수는 총장 103cm, 허리단면 44.5cm, 허벅지단면 29cm, 밑위 31cm, 밑단 21.5cm입니다. 가격은 125000원입니다."}
+{"product_id": 57, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "리바이스 부츠컷 517 멕시코산, 상태등급 A, 소재 Cotton 100%, 실측치수는 총장 91cm, 허리단면 39cm, 허벅지단면 34cm, 밑위 34cm, 밑단 18cm입니다. 가격은 145000원입니다."}
+{"product_id": 58, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 더블폭스 s, 상태등급 A, 소재 Cotton, 실측치수는 총장 76cm, 어깨너비 41cm, 가슴단면 52cm, 소매길이 61cm입니다. 가격은 45000원입니다."}
+{"product_id": 59, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "Maison Kitsune 더블폭스 반팔 블랙 M, 상태등급 A, 소재 면, 실측치수는 총장 65cm, 어깨너비 39cm, 가슴단면 60cm, 소매길이 21cm입니다. 가격은 60000원입니다."}
+{"product_id": 60, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "메종키츠네 더블폭스헤드 xs, 상태등급 A, 소재 Cotton, 실측치수는 총장 67cm, 어깨너비 42cm, 가슴단면 50cm, 소매길이 36cm입니다. 가격은 60000원입니다."}
+{"product_id": 61, "split": "dev", "sale_type": "AUCTION", "seed_sentence": "마제스틱 웜업 L, 상태등급 A, 소재 폴리에스터 100%, 실측치수는 총장 77cm, 어깨너비 44cm, 가슴단면 60cm, 소매길이 59cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 62, "split": "test", "sale_type": "AUCTION", "seed_sentence": "마제스틱 자켓 켄터키 와일드캣츠 L, 상태등급 B, 실측치수는 총장 91cm, 어깨너비 51cm, 가슴단면 54cm, 소매길이 57cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 63, "split": "test", "sale_type": "AUCTION", "seed_sentence": "마제스틱 세튼홀 파이러츠 NCAA 자켓, 상태등급 A, 소재 면 100%, 실측치수는 총장 76cm, 어깨너비 49cm, 가슴단면 56cm, 소매길이 60cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 64, "split": "train", "sale_type": "AUCTION", "seed_sentence": "마제스틱 브랜드의 la에인절스 자켓 L, 상태등급 S, 실측치수는 총장 77cm, 어깨너비 43cm, 가슴단면 62cm, 소매길이 65cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 65, "split": "test", "sale_type": "AUCTION", "seed_sentence": "네이버후드 퍼블릭에너미 마제스틱 자켓 L size, 상태등급 A, 소재 나일론, 폴리에스터, 실측치수는 총장 71cm, 어깨너비 57.5cm, 가슴단면 68cm, 소매길이 66.5cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 66, "split": "test", "sale_type": "AUCTION", "seed_sentence": "(S+급/실측 105) 루이비통 슈프림 맨투맨 백화점판 한글택 M사이즈, 상태등급 S, 소재 면 100%, 실측치수는 총장 60cm, 어깨너비 42cm, 가슴단면 59cm, 소매길이 35cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 67, "split": "train", "sale_type": "AUCTION", "seed_sentence": "슈프림 요지야마모토 맨투맨, 상태등급 A, 실측치수는 총장 60cm, 어깨너비 39cm, 가슴단면 59cm, 소매길이 49cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 68, "split": "train", "sale_type": "AUCTION", "seed_sentence": "슈프림X언더커버 곰돌이 맨투맨 블랙(L), 상태등급 A, 소재 면 100%, 실측치수는 총장 72cm, 어깨너비 49cm, 가슴단면 62cm, 소매길이 27cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 69, "split": "test", "sale_type": "AUCTION", "seed_sentence": "루이비통 슈프림 슈이비통 로고 맨투맨, 상태등급 S, 실측치수는 총장 59cm, 어깨너비 39cm, 가슴단면 51cm, 소매길이 24cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 70, "split": "train", "sale_type": "AUCTION", "seed_sentence": "리바이스 Y2K 빈티지 카고 팬츠, 상태등급 B, 소재 면 100%, 실측치수는 총장 100cm, 허리단면 41cm, 허벅지단면 29cm, 밑위 34cm, 밑단 26cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 71, "split": "train", "sale_type": "AUCTION", "seed_sentence": "리바이스 화이트탭 505 커뮤터 라이딩 카고팬츠, 상태등급 C, 실측치수는 총장 110cm, 허리단면 45cm, 허벅지단면 30cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 72, "split": "dev", "sale_type": "AUCTION", "seed_sentence": "리바이스 조거 카고바지, 상태등급 A, 소재 면/스판덱스, 실측치수는 총장 92cm, 허리단면 46cm, 허벅지단면 34cm, 밑위 27cm, 밑단 23cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 73, "split": "train", "sale_type": "AUCTION", "seed_sentence": "270 조던1 하이 헤리티지 빈티지 커스텀, 상태등급 S. 가격은 경매로 진행됩니다."}
+{"product_id": 74, "split": "train", "sale_type": "AUCTION", "seed_sentence": "나이키 에어조던1 레트로 하이 OG 브레드토 265, 상태등급 A, 소재 소가죽, 합성피혁. 가격은 경매로 진행됩니다."}
+{"product_id": 75, "split": "test", "sale_type": "AUCTION", "seed_sentence": "270)조던1 레트로 로우 OG 브레드 2015 새상품, 박스X, 상태등급 S. 가격은 경매로 진행됩니다."}
+{"product_id": 76, "split": "train", "sale_type": "AUCTION", "seed_sentence": "나이키 260 조던1 미드 브레드토 노블레드, 상태등급 A, 소재 가죽. 가격은 경매로 진행됩니다."}
+{"product_id": 77, "split": "dev", "sale_type": "AUCTION", "seed_sentence": "[새상품] 어티슈 윙 캡 블랙, 상태등급 S, 소재 면 100%. 가격은 경매로 진행됩니다."}
+{"product_id": 78, "split": "dev", "sale_type": "AUCTION", "seed_sentence": "eou 페이크 러너 볼캡 블루, 상태등급 S. 가격은 경매로 진행됩니다."}
+{"product_id": 79, "split": "train", "sale_type": "AUCTION", "seed_sentence": "빈티지 에스닉 보헤미안 파우치 J03737, 상태등급 A, 소재 면 혼방. 가격은 경매로 진행됩니다."}
+{"product_id": 80, "split": "test", "sale_type": "AUCTION", "seed_sentence": "비비안 웨스트우드 빈티지 오르비 플레이트 버클 웹 벨트, 상태등급 A. 가격은 경매로 진행됩니다."}
+{"product_id": 81, "split": "train", "sale_type": "AUCTION", "seed_sentence": "Wknd project 오버링 빈티지 레더 벨트 엘씨디씨 로우클래식, 상태등급 S, 소재 천연가죽. 가격은 경매로 진행됩니다."}
+{"product_id": 82, "split": "train", "sale_type": "AUCTION", "seed_sentence": "RRL 더블알엘 헤링본 올인원 올리브 점프수트, 상태등급 A, 실측치수는 어깨너비 48cm, 허리단면 52cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 83, "split": "train", "sale_type": "AUCTION", "seed_sentence": "RRL 더블알엘 헤링본 팬츠 브루스터 그린 32/32, 상태등급 S, 소재 면 100%, 실측치수는 총장 105cm, 허리단면 41cm, 허벅지단면 26cm, 밑위 27cm, 밑단 24cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 84, "split": "dev", "sale_type": "AUCTION", "seed_sentence": "더블알엘 헤링본 퍼티그 팬츠 32x30, 상태등급 A, 소재 면 100%, 실측치수는 총장 102cm, 허리단면 44.5cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 85, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "[32x30 최상] RRL p44 카고 팬츠 올리브 몽키팬츠, 상태등급 S, 실측치수는 총장 96cm, 허리단면 45cm, 허벅지단면 34cm, 밑위 26cm, 밑단 23cm입니다. 가격은 395000원입니다."}
+{"product_id": 86, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "빈티지 엑시즈팜 세일러 마린 미니 원피스, 상태등급 C, 실측치수는 총장 86cm, 어깨너비 42cm, 가슴단면 47cm, 허리단면 45cm입니다. 가격은 9000원입니다."}
+{"product_id": 87, "split": "test", "sale_type": "DIRECT_SALE", "seed_sentence": "[36x32] RRL 헤링본 퍼티그 팬츠, 상태등급 A, 실측치수는 총장 94cm, 허리단면 45cm, 허벅지단면 28cm, 밑위 33cm, 밑단 19cm입니다. 가격은 350000원입니다."}
+{"product_id": 88, "split": "train", "sale_type": "AUCTION", "seed_sentence": "프랑스 핸드메이드 빈티지 입체 절개 A라인 울 원피스, 상태등급 A, 소재 울, 실측치수는 총장 110cm, 어깨너비 37cm, 가슴단면 47cm, 허리단면 36cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 89, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "모리걸 플라워 반팔 원피스 일본 빈티지, 상태등급 A, 실측치수는 총장 75cm, 어깨너비 40cm, 가슴단면 44cm, 소매길이 26cm, 밑단 59cm입니다. 가격은 15000원입니다."}
+{"product_id": 90, "split": "train", "sale_type": "AUCTION", "seed_sentence": "입생로랑(Yves Saint Laurent) 빈티지 원피스 M, 상태등급 B, 실측치수는 총장 113.5cm, 어깨너비 33cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 91, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "빈티지 코지, 모리, 히피 롱원피스, 상태등급 A, 실측치수는 총장 90cm, 어깨너비 43cm, 가슴단면 44cm, 허리단면 44cm입니다. 가격은 20000원입니다."}
+{"product_id": 92, "split": "dev", "sale_type": "AUCTION", "seed_sentence": "me ISSEY MIYAKE sleeveless 3 (Issey Miyake), 상태등급 A, 소재 45% Nylon 45% Polyester 10% Polyurethane, 실측치수는 총장 57.5cm, 어깨너비 27cm, 가슴단면 30.5cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 93, "split": "train", "sale_type": "AUCTION", "seed_sentence": "me ISSEY MIYAKE sleeveless (Issey Miyake), 상태등급 A, 소재 45% Nylon 45% Polyester 10% Polyurethane, 실측치수는 총장 57.5cm, 어깨너비 27cm, 가슴단면 30.5cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 94, "split": "dev", "sale_type": "AUCTION", "seed_sentence": "me ISSEY MIYAKE 슬리브 (Issey Miyake), 상태등급 A, 소재 45% Nylon 45% Polyester 10% Polyurethane, 실측치수는 총장 57.5cm, 어깨너비 27cm, 가슴단면 30.5cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 95, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "Odds On Issey Miyake dot shirt 2 (Issey Miyake), 상태등급 A, 소재 면 100%, 실측치수는 총장 75cm, 어깨너비 52cm, 가슴단면 59cm, 소매길이 56cm입니다. 가격은 170000원입니다."}
+{"product_id": 96, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "Plantation Issey Miyake tote bag (Issey Miyake), 상태등급 A. 가격은 140000원입니다."}
+{"product_id": 97, "split": "dev", "sale_type": "DIRECT_SALE", "seed_sentence": "토가 아카이브 레더 숄더 파우치, 상태등급 B, 소재 가죽. 가격은 140000원입니다."}
+{"product_id": 98, "split": "test", "sale_type": "AUCTION", "seed_sentence": "[정품] 구찌 미키 클러치백, 상태등급 A. 가격은 경매로 진행됩니다."}
+{"product_id": 99, "split": "train", "sale_type": "AUCTION", "seed_sentence": "스파이더맨 코스튬 세트, 상태등급 A, 실측치수는 총장 110cm, 어깨너비 40cm, 가슴단면 45cm, 허리단면 43cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 100, "split": "train", "sale_type": "AUCTION", "seed_sentence": "(M-L) 브랜드빈티지 반팔 티셔츠 영화 슈퍼맨 맨오브스틸-H36369, 상태등급 A, 실측치수는 총장 73cm, 어깨너비 48cm, 가슴단면 46cm, 소매길이 19cm입니다. 가격은 경매로 진행됩니다."}
+{"product_id": 101, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": "추억의 야후 자수로고 볼캡 모자(네이비, Free), 상태등급 A, 소재 Cotton 100%. 가격은 35000원입니다."}
