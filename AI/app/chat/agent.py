@@ -34,7 +34,13 @@ from enum import Enum
 from typing import Any
 
 from app.chat import agent_slots, agent_tools
-from app.chat.agent_card import ProductCard, card_from_fields, parse_seed, resolve_product
+from app.chat.agent_card import (
+    ProductCard,
+    card_from_fields,
+    named_product,
+    parse_seed,
+    resolve_product,
+)
 from app.chat.agent_slots import SlotMatch
 from app.chat.agent_tools import AuctionState
 
@@ -56,6 +62,7 @@ class Tier1Answer:
     key: str  # 재답변 대기 키(상품·항목·세부). 방송 id는 들어 있지 않다
     doc_id: int | None = None
     source: str | None = None  # 문서가 아닌 정보원(`auction:<id>`)
+    product_id: int | None = None  # 답에 쓴 상품(필드 seed 카드). 정책 답이나 문장 seed 카드면 None
 
     @property
     def source_id(self) -> str:
@@ -129,6 +136,7 @@ def decide(
             found.evidence,
             key=f"auction|{found.detail}|{match.slot}",
             source=f"auction:{auction.auction_id}",
+            product_id=card.product_id,
         )
 
     found = agent_tools.card_tool(match, card)
@@ -150,7 +158,16 @@ def decide(
         found.evidence,
         key=f"{card.doc_id}|{match.slot}|{detail}",
         doc_id=found.doc_id,
+        product_id=card.product_id,
     )
+
+
+@dataclass(frozen=True)
+class DecisionContext:
+    product_count: int
+    seconds_since_switch: float | None
+    named_product_id: int | None
+    products: dict[str, str]
 
 
 def ticket_for(live_id: int, key: str) -> str:
@@ -185,8 +202,9 @@ class Tier1Agent:
         self._defect_enabled = defect_enabled
         self._require_name = require_name
         self._switch_grace_seconds = switch_grace_seconds
-        # 방송 → (마지막으로 본 소개 중 상품, 바뀐 시각)
-        self._current: dict[int, tuple[int | None, float]] = {}
+        # 방송 → (마지막으로 본 소개 중 상품, 바뀐 시각, 바뀐 시각이 실제인가). 게이트웨이가 다시 뜬 뒤
+        # 처음 보는 방송은 처음 본 시각을 바뀐 시각으로 쓰지만 실제 전환 시각은 아니다.
+        self._current: dict[int, tuple[int | None, float, bool]] = {}
         self._cooldown_seconds = cooldown_seconds
         self._max_per_minute = max_per_minute
         self._card_cache_seconds = card_cache_seconds
@@ -272,8 +290,10 @@ class Tier1Agent:
         게이트웨이가 다시 뜬 뒤 처음 보는 방송은 방금 바뀐 것으로 본다(전환 시각을 모르므로 안전한 쪽).
         """
         seen = self._current.get(live_id)
-        if seen is None or seen[0] != product_id:
-            self._current[live_id] = (product_id, self._clock())
+        if seen is None:
+            self._current[live_id] = (product_id, self._clock(), False)
+        elif seen[0] != product_id:
+            self._current[live_id] = (product_id, self._clock(), True)
 
     def requires_name(self, live_id: int) -> bool:
         """지금 이 방송에서 상품이 여러 개면 이름이 있는 질문에만 답해야 하는가."""
@@ -283,6 +303,24 @@ class Tier1Agent:
             return False
         seen = self._current.get(live_id)
         return seen is None or self._clock() - seen[1] < self._switch_grace_seconds
+
+    def seconds_since_switch(self, live_id: int) -> float | None:
+        """소개 중 상품이 바뀐 뒤 지난 초. 실제 전환을 보지 못했으면(게이트웨이가 다시 뜬 뒤 처음) `None`."""
+        seen = self._current.get(live_id)
+        if seen is None or not seen[2]:
+            return None
+        return self._clock() - seen[1]
+
+    def decision_context(self, live_id: int, text: str) -> DecisionContext:
+        """판정 기록(CH042 2.18.1)에 남길 방송 상태. 카드는 캐시에서 읽는다."""
+        cards = self.cards_for(live_id)
+        named = named_product(text, cards)
+        return DecisionContext(
+            product_count=len(cards),
+            seconds_since_switch=self.seconds_since_switch(live_id),
+            named_product_id=named.product_id if named is not None else None,
+            products={str(c.product_id): c.title for c in cards if c.product_id is not None},
+        )
 
     def invalidate_cards(self, live_id: int) -> None:
         self._cards.pop(live_id, None)

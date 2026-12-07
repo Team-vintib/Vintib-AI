@@ -332,7 +332,8 @@ def _condition(raw: str, squashed: str) -> SlotMatch | None:
 def _defect(squashed: str) -> SlotMatch | None:
     if not _DEFECT.search(squashed):
         return None
-    if _MEASURE_HOW.search(squashed) or _FIT.search(squashed):
+    # 사이즈·표기 말이 있으면 하자 질문으로 보지 않는다("표기 L사이즈 ㅂㅍ?"의 ㅂㅍ은 보풀이 아니다).
+    if _MEASURE_HOW.search(squashed) or _FIT.search(squashed) or _SIZE.search(squashed):
         return None
     return SlotMatch(SLOT_CONDITION, asks_defect=True)
 

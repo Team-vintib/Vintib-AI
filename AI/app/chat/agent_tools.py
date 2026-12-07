@@ -151,12 +151,50 @@ def _condition(match: SlotMatch, card: ProductCard) -> ToolResult | None:
     )
 
 
+# 판매자가 하자 칸에 "없다"는 뜻으로 쓴 값(CH042 2.18.3). 이런 값만 있으면 기권한다 — 판매자의 "없음"을
+# "하자 없습니다"로 옮기면, 등록하지 않은 것과 하자가 없는 것을 섞는 것과 같은 위험이 생긴다.
+DEFECT_NONE_VALUES = frozenset(
+    {
+        "없음",
+        "없습니다",
+        "없어요",
+        "하자없음",
+        "하자없습니다",
+        "무",
+        "x",
+        "-",
+        "해당없음",
+        "none",
+        "n/a",
+    }
+)
+# 이보다 긴 하자 요약은 기권한다. 채팅 한 줄로 읽기 어렵다(BE AI 메시지 상한 500자보다 훨씬 짧게 둔다).
+DEFECT_MAX_CHARS = 120
+
+
+def _defect_text(summary: str | None) -> str | None:
+    """하자 요약에서 "없음"류 항목을 뺀 값. 남는 게 없거나 너무 길면 `None`."""
+    if not summary:
+        return None
+    parts = [part.strip() for part in summary.split(",")]
+    kept = [
+        part
+        for part in parts
+        if part and re.sub(r"[\s.!~]+", "", part).lower() not in DEFECT_NONE_VALUES
+    ]
+    text = ", ".join(kept)
+    if not text or len(text) > DEFECT_MAX_CHARS:
+        return None
+    return text
+
+
 def _defect(card: ProductCard) -> ToolResult | None:
-    if not card.defect_summary:
+    text = _defect_text(card.defect_summary)
+    if text is None:
         return None
     return ToolResult(
-        answer=f"판매자가 등록한 하자는 '{card.defect_summary}'입니다.",
-        evidence=card.defect_summary,
+        answer=f"판매자가 등록한 하자는 '{text}'입니다.",
+        evidence=text,
         detail="defect",
         doc_id=card.doc_id,
     )

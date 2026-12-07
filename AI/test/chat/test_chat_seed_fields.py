@@ -81,6 +81,35 @@ def test_defect_answer_only_when_enabled():
     assert found is not None and found.answer == "판매자가 등록한 하자는 '소매 끝 얼룩'입니다."
 
 
+@pytest.mark.parametrize(
+    "question", ["하자 있나요", "오염 있어요?", "A급이면 하자 없죠?", "목 늘어남 있나요"]
+)
+def test_defect_questions_get_the_registered_defects(question):
+    card = card_from_fields(9, {**FIELDS, "defect_summary": "밑단 오염, 우측 소매 실밥 풀림"})
+    found = decide(question, [card], defect=True)
+    assert found is not None
+    assert found.answer == "판매자가 등록한 하자는 '밑단 오염, 우측 소매 실밥 풀림'입니다."
+
+
+@pytest.mark.parametrize("summary", ["없음", "하자 없음", "X", "-", "없습니다.", "없음, 해당 없음"])
+def test_defect_written_as_none_abstains(summary):
+    card = card_from_fields(9, {**FIELDS, "defect_summary": summary})
+    assert decide("하자 있나요?", [card], defect=True) is None
+
+
+def test_none_entries_are_dropped_from_the_defects():
+    card = card_from_fields(9, {**FIELDS, "defect_summary": "없음, 밑단 오염"})
+    assert (
+        decide("하자 있나요?", [card], defect=True).answer
+        == "판매자가 등록한 하자는 '밑단 오염'입니다."
+    )
+
+
+def test_too_long_defects_abstain():
+    card = card_from_fields(9, {**FIELDS, "defect_summary": "가" * 121})
+    assert decide("하자 있나요?", [card], defect=True) is None
+
+
 def test_seller_condition_in_the_description_overrides_the_refund_policy():
     with_condition = card_from_fields(9, FIELDS)
     without = card_from_fields(9, {**FIELDS, "description": "새상품급입니다."})

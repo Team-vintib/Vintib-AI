@@ -55,7 +55,9 @@ class _Clock:
         return self.now
 
 
-def _service(seeds, *, clock=None, agent=True, **agent_overrides) -> ChatModerationService:
+def _service(
+    seeds, *, clock=None, agent=True, decision_log=None, **agent_overrides
+) -> ChatModerationService:
     clock = clock or _Clock()
     agent_kwargs = {"cooldown_seconds": 300.0, "max_per_minute": 6, "clock": clock}
     agent_kwargs.update(agent_overrides)
@@ -69,6 +71,7 @@ def _service(seeds, *, clock=None, agent=True, **agent_overrides) -> ChatModerat
         ),
         answer_store=InMemoryAnswerStore(),
         agent=tier1,
+        decision_log=decision_log,
         clock=clock,
     )
 
@@ -299,9 +302,13 @@ def _field_rows():
     ]
 
 
-def _send_with_product(service, content, product_id, *, user_id=1):
+def _send_with_product(service, content, product_id, *, user_id=1, message_id=1):
     request = ModerateRequest(
-        live_id=LIVE, message_id=1, user_id=user_id, content=content, current_product_id=product_id
+        live_id=LIVE,
+        message_id=message_id,
+        user_id=user_id,
+        content=content,
+        current_product_id=product_id,
     )
     response, deferred = service.moderate(request)
     if deferred is not None:
@@ -402,3 +409,73 @@ def test_single_product_live_is_not_affected_by_the_switch(fake_redis):
     service = _service([(1, SEED)], clock=clock, require_name=False, switch_grace_seconds=60.0)
     _send_with_product(service, "총장 몇이에요?", None)
     assert _answers(service) == ["등록된 실측치수는 총장 62cm입니다."]
+
+
+# -- 판정 기록(CH042 2.18.1) ------------------------------------------------------
+
+
+class _Log:
+    """큐 없이 받은 기록만 모은다."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.records = []
+        self.fail = fail
+
+    def record(self, record) -> None:
+        if self.fail:
+            raise RuntimeError("queue broken")
+        self.records.append(record)
+
+
+def test_decisions_are_recorded_with_the_live_state(fake_redis):
+    clock = _Clock()
+    log = _Log()
+    service = _service(_field_rows(), clock=clock, decision_log=log, require_name=True)
+
+    _send_with_product(service, "사이즈 뭐예요?", 101, user_id=1, message_id=7)
+    clock.now += 30
+    _send_with_product(service, "사이즈 뭐예요?", 102, user_id=2, message_id=8)
+    clock.now += 5
+    _send_with_product(service, "스투시 사이즈 뭐예요?", 102, user_id=3, message_id=9)
+
+    first, second, third = log.records
+    # 게이트웨이가 처음 보는 방송이라 실제 전환 시각을 모른다.
+    assert first.seconds_since_switch is None
+    assert first.products == {"101": "리바이스 501", "102": "스투시 후드"}
+    assert (first.live_id, first.message_id, first.slot) == (LIVE, 7, "size_label")
+    assert (first.current_product_id, first.product_count) == (101, 2)
+    assert (first.named_product_id, first.outcome, first.answered_product_id) == (
+        None,
+        "ABSTAINED",
+        None,
+    )
+    assert second.seconds_since_switch == 0.0  # 101 → 102로 막 바뀌었다
+    assert second.outcome == "ABSTAINED"
+    assert third.seconds_since_switch == 5.0
+    assert third.named_product_id == 102
+    assert (third.outcome, third.answered_product_id, third.source_id) == ("ANSWERED", 102, "2")
+    assert third.content == "스투시 사이즈 뭐예요?"
+
+
+def test_suppressed_and_policy_decisions_are_recorded(fake_redis):
+    log = _Log()
+    service = _service([], decision_log=log)
+    _send(service, "환불 돼요?", user_id=1)
+    _send(service, "환불 돼요?", user_id=2)
+    assert [(r.slot, r.outcome, r.source_id) for r in log.records] == [
+        ("refund", "ANSWERED", "policy:refund"),
+        ("refund", "SUPPRESSED", None),
+    ]
+
+
+def test_messages_without_a_slot_are_not_recorded(fake_redis):
+    log = _Log()
+    service = _service(_field_rows(), decision_log=log)
+    _send(service, "안녕하세요 반가워요")
+    assert log.records == []
+
+
+def test_recording_failure_does_not_change_the_answer(fake_redis):
+    service = _service(_field_rows(), decision_log=_Log(fail=True), require_name=True)
+    _send_with_product(service, "스투시 사이즈 뭐예요?", 102)
+    assert _answers(service) == ["[스투시 후드] 등록된 사이즈 표기는 L입니다."]
