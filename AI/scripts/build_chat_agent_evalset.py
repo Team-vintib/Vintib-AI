@@ -6,8 +6,10 @@ GMS를 부르지 않는다. `capture_chat_agent_data.py`가 모아 둔 파일만
     inputs/chat_cards.jsonl, questions_raw.jsonl(A), teacher_raw.jsonl(B), relabel_raw.jsonl(C)
 
 출력(`--out-dir`, 기본 `AI/app/chat/data/`, 커밋한다):
-    agent_eval_products.jsonl  — 상품마다 seed 문장·판매 방식·분할
-    agent_eval_questions.jsonl — 질문마다 문장·말투·정답 항목·모호 여부·1층 정답 라벨
+    agent_eval_products.jsonl  — 상품마다 seed 문장·상품 필드(BE 필드 seed와 같은 이름)·판매 방식·분할
+    agent_eval_questions.jsonl — 질문마다 문장·말투·정답 항목·모호 여부·1층 정답 라벨·경매 라벨
+
+사람이 붙인 라벨(`--labels`, 기본 `AI/app/chat/data/agent_eval_manual_labels.json`, 설계 2.8)도 읽는다.
 
 정리본에는 질문 문장과 라벨만 넣는다. 모델 원본 응답, 교사 답변 문장, 판매자 발언은 넣지 않는다.
 
@@ -21,6 +23,14 @@ GMS를 부르지 않는다. `capture_chat_agent_data.py`가 모아 둔 파일만
   - 정책: `--policy-slots`에 든 항목만 참(기본 payment, refund).
 - 교사 답변의 숫자(`teacher_numbers`): 답 값이 맞는지 볼 때 쓴다. 답변 문장은 싣지 않는다.
 - 분할: 상품 id를 `random.Random(0)`으로 섞어 앞에서부터 60 / 20 / 나머지.
+
+2단계에서 바꾼 라벨(설계 2.6, 2.8):
+
+- 사이즈 표기·색상(정답 항목 기준): 사람이 붙인 라벨이 참이고 카드에 그 값이 있을 때만 참. 교사는 필드를
+  보지 못했으므로 교사 라벨을 쓰지 않는다.
+- 환불: 상품 설명에 환불·반품·교환 말이 있으면 거짓(판매자 조건이 플랫폼 안내보다 우선이다).
+- 경매 라벨(`auction`): 경매 상품의 현재 입찰가·남은 시간 질문은 `dynamic`, 입찰 방법 질문 중 사람이
+  입찰 단위로 본 것은 `unit`, 그 밖은 `null`. `tier1`과 따로 둔다 — 경매 조회가 있어야 답하는 질문이다.
 
 `--measure-grounding`은 정리본을 쓰지 않고, 근거 이탈 검사(`app/chat/grounding.py`)를 교사 답변으로
 잰다(설계 1.5). 교사 답변(답 가능)은 검사를 통과해야 하고, 답변의 숫자 하나를 근거에 없는 값으로
@@ -58,6 +68,22 @@ from app.chat import grounding  # noqa: E402
 DEFAULT_OUT_DIR = Path(_AI_ROOT) / "app" / "chat" / "data"
 PRODUCTS_FILE = "agent_eval_products.jsonl"
 QUESTIONS_FILE = "agent_eval_questions.jsonl"
+DEFAULT_LABELS = DEFAULT_OUT_DIR / "agent_eval_manual_labels.json"
+
+# 수집 카드 → BE 필드 seed와 같은 이름의 상품 필드(CH042 2.15). 하자 요약은 수집 카드에 없다.
+FIELD_KEYS = (
+    "title",
+    "brand",
+    "condition_grade",
+    "material",
+    "measurements",
+    "price",
+    "sale_type",
+    "size_label",
+    "color",
+    "description",
+)
+_REFUND_WORDS = re.compile(r"환불|반품|교환")
 
 SPLIT_SEED = 0
 SPLIT_SIZES = (("train", 60), ("dev", 20))  # 나머지는 test
@@ -111,7 +137,46 @@ def tier1_label(question: dict, answer: dict | None, card: dict, policy_slots: s
     return evidence_in_seed(answer.get("evidence"), card["seed_sentence"])
 
 
-def build(capture_dir: Path, policy_slots: set[str]) -> tuple[list[dict], list[dict]]:
+def product_fields(card: dict) -> dict:
+    fields = {"product_id": card["product_id"]}
+    fields.update({key: card[key] for key in FIELD_KEYS if card.get(key) is not None})
+    return fields
+
+
+def load_labels(path: Path | None) -> dict[str, dict[str, bool]]:
+    if path is None or not path.exists():
+        return {"size_color": {}, "bid_unit": {}}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return {"size_color": raw.get("size_color", {}), "bid_unit": raw.get("bid_unit", {})}
+
+
+def stage2_tier1(
+    qid: str, gold: str, tier1: bool, card: dict, labels: dict[str, dict[str, bool]]
+) -> bool:
+    """2단계 라벨 규칙을 1단계 라벨 위에 얹는다(설계 2.6, 2.8)."""
+    if gold in ("size_label", "color"):
+        return bool(labels["size_color"].get(qid)) and bool(card.get(gold))
+    if gold == "refund" and _REFUND_WORDS.search(card.get("description") or ""):
+        return False
+    return tier1
+
+
+def auction_label(
+    qid: str, gold: str, card: dict, labels: dict[str, dict[str, bool]]
+) -> str | None:
+    if card.get("sale_type") != "AUCTION":
+        return None
+    if gold in ("current_bid", "time_left"):
+        return "dynamic"
+    if gold == "bid_method" and labels["bid_unit"].get(qid):
+        return "unit"
+    return None
+
+
+def build(
+    capture_dir: Path, policy_slots: set[str], labels_path: Path | None = None
+) -> tuple[list[dict], list[dict]]:
+    labels = load_labels(labels_path)
     summary = capture.collect_summary(capture_dir)
     cards = {c["product_id"]: c for c in capture.load_cards(capture_dir / capture.CARDS_SUBPATH)}
     asked = sorted({int(qid.split(":")[1]) for qid in summary.questions})
@@ -123,6 +188,7 @@ def build(capture_dir: Path, policy_slots: set[str]) -> tuple[list[dict], list[d
             "split": splits[pid],
             "sale_type": cards[pid]["sale_type"],
             "seed_sentence": cards[pid]["seed_sentence"],
+            "fields": product_fields(cards[pid]),
         }
         for pid in asked
     ]
@@ -131,8 +197,11 @@ def build(capture_dir: Path, policy_slots: set[str]) -> tuple[list[dict], list[d
         pid = int(qid.split(":")[1])
         answer = summary.answers.get(qid)
         gold = gold_slot(question)
-        tier1 = tier1_label(question, answer, cards[pid], policy_slots)
-        numbers = _NUMBER.findall((answer or {}).get("answer") or "") if tier1 else []
+        teacher_tier1 = tier1_label(question, answer, cards[pid], policy_slots)
+        tier1 = stage2_tier1(qid, gold, teacher_tier1, cards[pid], labels)
+        numbers = (
+            _NUMBER.findall((answer or {}).get("answer") or "") if tier1 and teacher_tier1 else []
+        )
         questions.append(
             {
                 "id": qid,
@@ -146,6 +215,7 @@ def build(capture_dir: Path, policy_slots: set[str]) -> tuple[list[dict], list[d
                 "ambiguous": summary.c_slots.get(qid) != gold,
                 "tier1": tier1,
                 "teacher_numbers": numbers,
+                "auction": auction_label(qid, gold, cards[pid], labels),
             }
         )
     return products, questions
@@ -216,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--capture-dir", type=Path, default=capture.DEFAULT_OUT_DIR)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--policy-slots", default=",".join(DEFAULT_POLICY_SLOTS))
+    parser.add_argument("--labels", type=Path, default=DEFAULT_LABELS)
     parser.add_argument("--measure-grounding", action="store_true")
     args = parser.parse_args(argv)
 
@@ -228,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     policy_slots = {s for s in args.policy_slots.split(",") if s}
-    products, questions = build(args.capture_dir.expanduser(), policy_slots)
+    products, questions = build(args.capture_dir.expanduser(), policy_slots, args.labels)
     _write_jsonl(args.out_dir / PRODUCTS_FILE, products)
     _write_jsonl(args.out_dir / QUESTIONS_FILE, questions)
     print(format_counts(products, questions))
