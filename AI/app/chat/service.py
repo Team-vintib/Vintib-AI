@@ -22,6 +22,11 @@ torch가 없어서다. `Retriever`/`AnswerGenerator`(`app/chat/faq.py`) 인터�
 - 근거 이탈 검사(`app/chat/grounding.py`): 워커가 만든 답에 근거 문서에 없는 숫자가 있으면 그
   답을 버리고 근거 원문을 답으로 쓴다.
 
+**2단계(CH042 2.2~2.7)에서 더한 것.** BE가 상품 필드를 나눠 보내면(필드 seed) AI가 한 줄 문장을 만들어
+seed 문서로 넣고 필드는 카드로 함께 저장한다. 판정 요청에 지금 소개 중인 상품(`current_product_id`)이
+오면 1층이 그 상품으로 답하고, 질문 묶음과 2층 후보 문서도 그 상품으로 나눈다. 편성 해제가 오면 그
+상품의 문서를 지운다. 이 값들이 오지 않으면 1단계와 똑같이 동작한다.
+
 `get_chat_service()`의 조립부가 **유일한 구현 스왑 지점**이다.
 
 설계: .claude/plans/ai/003-live-comment-moderation-prototype.md,
@@ -38,7 +43,9 @@ from functools import lru_cache
 
 from app.chat import grounding, rag_store, registry
 from app.chat.agent import Outcome, Tier1Agent, ticket_for
+from app.chat.agent_card import build_seed_sentence, resolve_product
 from app.chat.agent_slots import SlotMatch
+from app.chat.agent_tools import AuctionState
 from app.chat.answers import AnswerNotFound, AnswerStore, build_answer_store
 from app.chat.classifier import AbuseClassifier, build_classifier
 from app.chat.faq import Cluster, QuestionClusterer, QuestionDetector
@@ -50,11 +57,13 @@ from app.chat.schemas import (
     ModerateResponse,
     ModerationAction,
     Scores,
+    SeedDocumentRequest,
     Verdict,
 )
 from app.chat.spam import SpamDetector, build_state_store
 from app.chat.timeout import UserTimeoutTracker
 from app.gateway.router import enqueue
+from app.shared import be_client
 
 # 라우터가 import하기 쉽도록 재노출(404 매핑용).
 __all__ = [
@@ -172,7 +181,9 @@ class ChatModerationService:
         enqueue_job: Callable[[], None] | None = None
         verdict, reason, ticket = Verdict.normal, "clean", None
         if self._questions.is_question(request.content):
-            cluster = self._clusterer.add(request.live_id, request.content)
+            cluster = self._clusterer.add(
+                request.live_id, request.content, product_id=request.current_product_id
+            )
             if cluster.size >= self._min_cluster_size:
                 enqueue_job = self._make_enqueue_job(cluster)
                 verdict, reason, ticket = (
@@ -186,7 +197,11 @@ class ChatModerationService:
         if slot_match is not None:
             # 1층이 답하면 워커로 보내지 않는다. 기권하면 위에서 정한 기존 흐름이 그대로 돈다.
             deferred = self._make_agent_job(
-                request.live_id, request.content, slot_match, fallback=enqueue_job
+                request.live_id,
+                request.content,
+                slot_match,
+                current_product_id=request.current_product_id,
+                fallback=enqueue_job,
             )
 
         return (
@@ -234,15 +249,26 @@ class ChatModerationService:
         question: str,
         match: SlotMatch,
         *,
+        current_product_id: int | None = None,
         fallback: Callable[[], None] | None,
     ) -> Callable[[], None]:
         def job() -> None:
-            if not self._try_agent_answer(live_id, question, match) and fallback is not None:
+            answered = self._try_agent_answer(
+                live_id, question, match, current_product_id=current_product_id
+            )
+            if not answered and fallback is not None:
                 fallback()
 
         return job
 
-    def _try_agent_answer(self, live_id: int, question: str, match: SlotMatch) -> bool:
+    def _try_agent_answer(
+        self,
+        live_id: int,
+        question: str,
+        match: SlotMatch,
+        *,
+        current_product_id: int | None = None,
+    ) -> bool:
         """1층 답변을 시도한다. 이 질문을 1층이 맡았으면(답했거나 방금 같은 답을 냈으면) `True`.
 
         `False`면 기권이다 — 호출부가 기존 흐름(워커)으로 넘긴다. seed 문서를 읽다가 실패해도
@@ -250,14 +276,16 @@ class ChatModerationService:
         """
         assert self._agent is not None
         try:
-            outcome, found = self._agent.answer(live_id, question, match)
+            outcome, found = self._agent.answer(
+                live_id, question, match, current_product_id=current_product_id
+            )
         except Exception:  # noqa: BLE001 — DB 장애 등. 기권하고 기존 흐름으로 넘긴다
             logger.exception("채팅 에이전트 1층 답변 실패(live_id=%s) — 기권", live_id)
             return False
         if outcome is Outcome.abstained or found is None:
             return outcome is Outcome.suppressed
 
-        source_id = str(found.doc_id) if found.doc_id is not None else f"policy:{found.slot}"
+        source_id = found.source_id
         self._answers.save(
             FaqAnswer(
                 ticket=ticket_for(live_id, found.key),
@@ -307,7 +335,7 @@ class ChatModerationService:
                 return
             del self._pending[cluster.ticket]
 
-        docs = rag_store.fetch_documents(cluster.live_id, limit=self._candidate_limit)
+        docs = self._candidate_documents(cluster)
         if not docs:
             # 아직 이 방송에 대한 근거 문서(STT 전사문)가 하나도 없다 — 침묵.
             return
@@ -324,6 +352,25 @@ class ChatModerationService:
             },
             ttl_seconds=self._job_ttl_seconds,
         )
+
+    def _candidate_documents(self, cluster: Cluster) -> list[rag_store.RagDocument]:
+        """워커에 실을 후보 문서. 질문의 상품이 가려지면 그 상품 문서와 상품 없는 문서(전사문)만 싣는다.
+
+        상품은 묶음의 소개 중 상품, 없으면 1층과 같은 규칙(이름, 편성 상품 1건)으로 가린다(CH042 2.7).
+        가려지지 않으면 지금처럼 방송 전체 문서를 싣는다.
+        """
+        docs = rag_store.fetch_documents(cluster.live_id, limit=self._candidate_limit)
+        product_id = cluster.product_id
+        if product_id is None and self._agent is not None:
+            try:
+                card = resolve_product(cluster.canonical, self._agent.cards_for(cluster.live_id))
+            except Exception:  # noqa: BLE001 — 카드를 못 읽으면 좁히지 않는다
+                logger.exception("후보 문서 상품 좁히기 실패(live_id=%s)", cluster.live_id)
+                card = None
+            product_id = card.product_id if card is not None else None
+        if product_id is None:
+            return docs
+        return [d for d in docs if d.product_id is None or d.product_id == product_id]
 
     def check_generated_answer(
         self, answer: str, sources: list[dict], docs: list[dict]
@@ -362,16 +409,38 @@ class ChatModerationService:
         self._pending.pop(ticket, None)
 
     # -- 근거 문서 seed(-571, CH024) ----------------------------------------
-    def seed_document(self, live_id: int, content: str) -> None:
+    def seed_document(self, live_id: int, request: SeedDocumentRequest | str) -> None:
         """STT 없이 반복질문 근거 문서를 채운다 — BE가 상품 편성 시점에 호출한다.
+
+        필드 seed(`product_id` 있음)면 AI가 BE 형식의 한 줄 문장을 만들어 seed 문서로 넣고, 받은
+        필드는 카드로 함께 저장한다. 같은 상품의 옛 문서는 지운다. 문장 seed면 지금처럼 문장을 넣는다.
 
         STT 워커와 달리 임베딩을 미리 계산하지 않는다(게이트웨이엔 torch가 없다) — `chat_rag`
         워커가 어차피 검색 시점에 `doc["content"]`를 직접 재임베딩하므로 지금 당장은 필요
         없다(`rag_store.py` 모듈 docstring 참고).
         """
-        rag_store.save_document(live_id, source_type="seed", content=content)
+        if isinstance(request, str):
+            request = SeedDocumentRequest(content=request)
+        fields = request.product_fields()
+        if fields is not None:
+            rag_store.replace_product_documents(
+                live_id,
+                int(fields["product_id"]),
+                build_seed_sentence(fields),
+                fields,
+                description=fields.get("description"),
+            )
+        else:
+            rag_store.save_document(live_id, source_type="seed", content=request.content or "")
         if self._agent is not None:
             self._agent.invalidate_cards(live_id)  # 새 상품이 다음 질문부터 1층 카드에 잡히게
+
+    def remove_product(self, live_id: int, product_id: int) -> int:
+        """편성 해제된 상품의 문서(카드 포함)를 지운다 — BE가 해제·상품 삭제 때 호출한다."""
+        removed = rag_store.delete_product_documents(live_id, product_id)
+        if self._agent is not None:
+            self._agent.invalidate_cards(live_id)
+        return removed
 
     def clear_documents(self, live_id: int) -> int:
         """방송 종료 시 근거 문서를 전부 지운다(CH026 후속) — BE `LiveCleanupHook`이 호출한다.
@@ -406,18 +475,34 @@ class ChatModerationService:
         return self._answers.get(ticket)
 
 
-def _load_seed_documents(live_id: int) -> list[tuple[int, str]]:
+def _load_seed_documents(live_id: int) -> list[tuple[int, str, dict | None]]:
     docs = rag_store.fetch_seed_documents(live_id, limit=registry.AGENT_SEED_LIMIT)
-    return [(doc.id, doc.content) for doc in docs]
+    return [(doc.id, doc.content, doc.card) for doc in docs]
+
+
+def _load_current_auction(live_id: int) -> AuctionState | None:
+    found = be_client.fetch_current_auction(live_id, timeout=registry.AGENT_AUCTION_TIMEOUT_SECONDS)
+    if found is None:
+        return None
+    return AuctionState(
+        auction_id=found.auction_id,
+        product_id=found.product_id,
+        status=found.status,
+        start_price=found.start_price,
+        bid_unit=found.bid_unit,
+    )
 
 
 def build_tier1_agent() -> Tier1Agent:
-    """운영 설정의 채팅 에이전트 1층. seed 문서는 RAG 저장소에서 읽는다."""
+    """운영 설정의 채팅 에이전트 1층. seed 문서는 RAG 저장소에서, 경매는 BE에서 읽는다."""
     return Tier1Agent(
         _load_seed_documents,
         cooldown_seconds=registry.AGENT_ANSWER_COOLDOWN_SECONDS,
         max_per_minute=registry.AGENT_MAX_ANSWERS_PER_MINUTE,
         card_cache_seconds=registry.AGENT_CARD_CACHE_SECONDS,
+        load_auction=_load_current_auction if registry.AGENT_AUCTION_ENABLED else None,
+        defect_enabled=registry.AGENT_DEFECT_ANSWER_ENABLED,
+        require_name=registry.AGENT_MULTI_PRODUCT_REQUIRE_NAME,
     )
 
 

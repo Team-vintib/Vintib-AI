@@ -282,3 +282,74 @@ def test_worker_answer_that_cannot_be_checked_is_dropped(monkeypatch):
     service = _service([])
     _ingest(monkeypatch, service, "가격은 8만원입니다.", [])
     assert _answers(service) == []
+
+
+# --- 2단계: 소개 중인 상품, 묶음 키, 후보 문서 (설계 2.3, 2.7) ----------------------
+
+FIELDS_A = {"product_id": 101, "title": "리바이스 501", "size_label": "32", "price": 78000}
+FIELDS_B = {"product_id": 102, "title": "스투시 후드", "size_label": "L", "price": 99000}
+
+
+def _field_rows():
+    from app.chat.agent_card import build_seed_sentence
+
+    return [
+        (1, build_seed_sentence(FIELDS_A), FIELDS_A),
+        (2, build_seed_sentence(FIELDS_B), FIELDS_B),
+    ]
+
+
+def _send_with_product(service, content, product_id, *, user_id=1):
+    request = ModerateRequest(
+        live_id=LIVE, message_id=1, user_id=user_id, content=content, current_product_id=product_id
+    )
+    response, deferred = service.moderate(request)
+    if deferred is not None:
+        deferred()
+    return response
+
+
+def test_current_product_is_used_when_names_are_not_required(fake_redis):
+    service = _service(_field_rows(), require_name=False)
+    _send_with_product(service, "사이즈 뭐예요?", 102)
+    assert _answers(service) == ["[스투시 후드] 등록된 사이즈 표기는 L입니다."]
+
+
+def test_multi_product_live_needs_a_name_by_default(fake_redis):
+    service = _service(_field_rows(), require_name=registry.AGENT_MULTI_PRODUCT_REQUIRE_NAME)
+    _send_with_product(service, "사이즈 뭐예요?", 102, user_id=1)
+    assert _answers(service) == []
+    _send_with_product(service, "스투시 사이즈 뭐예요?", 101, user_id=2)
+    assert _answers(service) == ["[스투시 후드] 등록된 사이즈 표기는 L입니다."]
+
+
+def test_questions_are_grouped_per_current_product(fake_redis, monkeypatch):
+    _stub_rag_docs(monkeypatch, [(1, SEED)])
+    service = _service([], agent=False)
+    _send_with_product(service, "배송 언제 와요?", 101, user_id=1)
+    second = _send_with_product(service, "배송 언제 와요?", 102, user_id=2)
+    assert second.verdict is Verdict.normal  # 다른 상품 때의 같은 질문은 묶이지 않는다
+    third = _send_with_product(service, "배송 언제 와요?", 102, user_id=3)
+    assert third.verdict is Verdict.repeated_question
+    assert "_p102_" in third.answer_ticket
+
+
+def test_worker_candidates_are_narrowed_to_the_product(fake_redis, monkeypatch):
+    rows = [
+        rag_store.RagDocument(
+            id=i, live_id=LIVE, content=c, created_at=datetime.now(UTC), product_id=p
+        )
+        for i, c, p in [(1, "리바이스 문서", 101), (2, "스투시 문서", 102), (3, "전사문", None)]
+    ]
+    monkeypatch.setattr(rag_store, "fetch_documents", lambda *a, **k: rows)
+    service = _service([], agent=False)
+    _send_with_product(service, "배송 언제 와요?", 102, user_id=1)
+    _send_with_product(service, "배송 언제 와요?", 102, user_id=2)
+    docs = Job(**json.loads(fake_redis.pushed[-1][1])).payload["docs"]
+    assert [d["id"] for d in docs] == [2, 3]
+
+    # 소개 중인 상품을 모르고 상품도 가려지지 않으면 방송 전체 문서를 싣는다.
+    _send(service, "포장 어떻게 해요?", user_id=3)
+    _send(service, "포장 어떻게 해요?", user_id=4)
+    docs = Job(**json.loads(fake_redis.pushed[-1][1])).payload["docs"]
+    assert [d["id"] for d in docs] == [1, 2, 3]
