@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.never;
@@ -14,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.ssafy.backend.global.client.AiClient;
+import com.ssafy.backend.global.client.dto.SeedChatDocumentRequest;
 import com.ssafy.backend.global.exception.CustomException;
 import com.ssafy.backend.global.exception.ErrorCode;
 import com.ssafy.backend.live.dto.request.LiveProductLinkRequest;
@@ -92,7 +92,7 @@ class LiveProductServiceTest {
                 PRODUCT_ID,
                 new ProductCard(PRODUCT_ID, "리바이스 501 빈티지", "Levi's", 45000L,
                         "DIRECT_SALE", "ON_SALE", "A", "https://cdn.example.com/p/2001.jpg",
-                        null, null, null)));
+                        null, null, null, null, null, null)));
 
         var response = liveProductService.linkProduct(HOST_ID, LIVE_ID, 연결_요청());
 
@@ -105,7 +105,7 @@ class LiveProductServiceTest {
         assertThat(response.thumbnailUrl()).isEqualTo("https://cdn.example.com/p/2001.jpg");
         // 판매자 실시간 발언(STT) 없이도 가격 같은 반복질문에 답할 수 있게, 편성 시점에
         // 상품 정보를 근거 문서로 seed한다(-571, CH024).
-        verify(aiClient).seedChatRagDocument(eq(LIVE_ID), anyString());
+        verify(aiClient).seedChatRagDocument(eq(LIVE_ID), any(SeedChatDocumentRequest.class));
     }
 
     @Test
@@ -122,14 +122,17 @@ class LiveProductServiceTest {
         when(productQueryPort.findCards(List.of(PRODUCT_ID))).thenReturn(Map.of(
                 PRODUCT_ID,
                 new ProductCard(PRODUCT_ID, "리바이스 501 빈티지", "Levi's", 45000L,
-                        "DIRECT_SALE", "ON_SALE", "A", null, "데님", Map.of("허리", 76), null)));
+                        "DIRECT_SALE", "ON_SALE", "A", null, "데님", Map.of("허리", 76), "밑단 해짐",
+                        "32", "blue", "90년대 미국 생산")));
 
         liveProductService.linkProduct(HOST_ID, LIVE_ID, 연결_요청());
 
-        ArgumentCaptor<String> contentCaptor = ArgumentCaptor.forClass(String.class);
-        verify(aiClient).seedChatRagDocument(eq(LIVE_ID), contentCaptor.capture());
-        String content = contentCaptor.getValue();
-        assertThat(content).contains("리바이스 501 빈티지", "Levi's", "데님", "45000원");
+        // 한 줄 문장이 아니라 필드를 나눠 보낸다(CH007). 문장은 AI가 만든다.
+        ArgumentCaptor<SeedChatDocumentRequest> captor = ArgumentCaptor.forClass(SeedChatDocumentRequest.class);
+        verify(aiClient).seedChatRagDocument(eq(LIVE_ID), captor.capture());
+        assertThat(captor.getValue()).isEqualTo(new SeedChatDocumentRequest(
+                PRODUCT_ID, "리바이스 501 빈티지", "Levi's", "A", "데님", Map.of("허리", 76), 45000L,
+                "DIRECT_SALE", "32", "blue", "밑단 해짐", "90년대 미국 생산"));
     }
 
     @Test
@@ -147,9 +150,9 @@ class LiveProductServiceTest {
         when(productQueryPort.findCards(List.of(PRODUCT_ID))).thenReturn(Map.of(
                 PRODUCT_ID,
                 new ProductCard(PRODUCT_ID, "리바이스 501 빈티지", "Levi's", 45000L,
-                        "DIRECT_SALE", "ON_SALE", "A", null, null, null, null)));
+                        "DIRECT_SALE", "ON_SALE", "A", null, null, null, null, null, null, null)));
         willThrow(new RestClientException("connection refused"))
-                .given(aiClient).seedChatRagDocument(anyLong(), anyString());
+                .given(aiClient).seedChatRagDocument(anyLong(), any(SeedChatDocumentRequest.class));
 
         var response = liveProductService.linkProduct(HOST_ID, LIVE_ID, 연결_요청());
 
@@ -237,7 +240,7 @@ class LiveProductServiceTest {
                 PRODUCT_ID,
                 new ProductCard(PRODUCT_ID, "리바이스 501 빈티지", "Levi's", 45000L,
                         "DIRECT_SALE", "ON_SALE", "A", "https://cdn.example.com/p/2001.jpg",
-                        null, null, null)));
+                        null, null, null, null, null, null)));
 
         var response = liveProductService.linkProduct(HOST_ID, LIVE_ID, 연결_요청());
 
@@ -364,5 +367,44 @@ class LiveProductServiceTest {
         assertThatThrownBy(() -> liveProductService.linkProductsOnCreate(HOST_ID, live, 편성))
                 .isInstanceOf(CustomException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.NOT_PRODUCT_OWNER);
+    }
+
+    @Test
+    void 연결_해제하면_AI에서_그_상품_근거_문서를_지운다() {
+        // 해제한 상품의 seed가 방송 내내 답변 근거로 남으면 안 된다(CH007).
+        Live live = 예약된_라이브();
+        when(liveRepository.findById(LIVE_ID)).thenReturn(Optional.of(live));
+        when(liveProductRepository.findByLiveIdAndProductIdAndRemovedAtIsNull(LIVE_ID, PRODUCT_ID))
+                .thenReturn(Optional.of(LiveProduct.link(live, PRODUCT_ID, (short) 0, LocalDateTime.now())));
+
+        liveProductService.unlinkProduct(HOST_ID, LIVE_ID, PRODUCT_ID);
+
+        verify(aiClient).deleteChatProduct(LIVE_ID, PRODUCT_ID);
+    }
+
+    @Test
+    void AI_해제_알림이_실패해도_연결_해제는_성공한다() {
+        Live live = 예약된_라이브();
+        when(liveRepository.findById(LIVE_ID)).thenReturn(Optional.of(live));
+        LiveProduct linked = LiveProduct.link(live, PRODUCT_ID, (short) 0, LocalDateTime.now());
+        when(liveProductRepository.findByLiveIdAndProductIdAndRemovedAtIsNull(LIVE_ID, PRODUCT_ID))
+                .thenReturn(Optional.of(linked));
+        willThrow(new RestClientException("connection refused"))
+                .given(aiClient).deleteChatProduct(LIVE_ID, PRODUCT_ID);
+
+        liveProductService.unlinkProduct(HOST_ID, LIVE_ID, PRODUCT_ID);
+
+        assertThat(linked.isLinked()).isFalse();
+    }
+
+    @Test
+    void 값이_없는_필드와_빈_실측은_seed에서_뺀다() {
+        ProductCard card = new ProductCard(PRODUCT_ID, "니트", null, null, "AUCTION", "AUCTION_SCHEDULED",
+                null, null, null, Map.of(), null, null, null, null);
+
+        liveProductService.seedChatRagDocument(LIVE_ID, card);
+
+        verify(aiClient).seedChatRagDocument(LIVE_ID, new SeedChatDocumentRequest(
+                PRODUCT_ID, "니트", null, null, null, null, null, "AUCTION", null, null, null, null));
     }
 }

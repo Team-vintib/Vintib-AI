@@ -125,7 +125,7 @@ class LiveBroadcastResultServiceTest {
     private ProductCard 카드(Long productId, String title) {
         return new ProductCard(
                 productId, title, null, null, null, null, null, "https://cdn/" + productId + ".jpg",
-                null, null, null);
+                null, null, null, null, null, null);
     }
 
     @Test
@@ -197,7 +197,8 @@ class LiveBroadcastResultServiceTest {
                 .thenReturn(List.of());
         즉시구매_주문이_없다();
         ProductCard card = new ProductCard(
-                NO_AUCTION_PRODUCT_ID, "니트", null, 45_000L, "DIRECT_SALE", null, null, null, null, null, null);
+                NO_AUCTION_PRODUCT_ID, "니트", null, 45_000L, "DIRECT_SALE", null, null, null, null, null, null,
+                null, null, null);
         when(productQueryPort.findCards(any())).thenReturn(Map.of(NO_AUCTION_PRODUCT_ID, card));
 
         LiveBroadcastSummaryResponse.Result result = service.getSummary(LIVE_ID, HOST_ID).results().get(0);
