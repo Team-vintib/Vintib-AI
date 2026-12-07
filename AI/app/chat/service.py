@@ -176,7 +176,10 @@ class ChatModerationService:
             )
 
         # 1층 항목 규칙. 문자열 처리뿐이라 판정 안에서 돈다. 실제 답변(seed 문서 읽기)은 응답 뒤로 미룬다.
-        slot_match = self._agent.classify(request.content) if self._agent is not None else None
+        slot_match = None
+        if self._agent is not None:
+            self._agent.note_current_product(request.live_id, request.current_product_id)
+            slot_match = self._agent.classify(request.content)
 
         enqueue_job: Callable[[], None] | None = None
         verdict, reason, ticket = Verdict.normal, "clean", None
@@ -503,6 +506,7 @@ def build_tier1_agent() -> Tier1Agent:
         load_auction=_load_current_auction if registry.AGENT_AUCTION_ENABLED else None,
         defect_enabled=registry.AGENT_DEFECT_ANSWER_ENABLED,
         require_name=registry.AGENT_MULTI_PRODUCT_REQUIRE_NAME,
+        switch_grace_seconds=registry.AGENT_PRODUCT_SWITCH_GRACE_SECONDS,
     )
 
 

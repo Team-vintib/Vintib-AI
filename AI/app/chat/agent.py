@@ -13,6 +13,8 @@
 - 재답변 대기: 같은 방송·상품·항목·세부의 답은 일정 시간 안에 다시 내지 않는다.
 - 분당 상한: 방송 하나에서 1층 답변이 채팅창을 덮지 않게 한다.
 - 카드 캐시: seed 문서를 질문마다 DB에서 읽지 않는다. seed가 들어오거나 방송이 끝나면 비운다.
+- 상품 전환 시각: 소개 중인 상품이 바뀐 직후 일정 시간은 상품이 여러 개인 방송에서 이름이 있는 질문에만
+  답한다(설계 2.17). 넘긴 직후 앞 상품을 묻는 질문에 새 상품 값으로 답하는 것을 막는다.
 
 상태는 프로세스 인메모리다. 게이트웨이가 여러 개면 맞지 않는다 — 답변 저장소·대기 티켓과 같은
 한계다(S15P11A108-188).
@@ -171,12 +173,20 @@ class Tier1Agent:
         load_auction: AuctionLoader | None = None,
         defect_enabled: bool = False,
         require_name: bool = False,
+        switch_grace_seconds: float = 0.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """`require_name`: 상품이 여러 개인 방송에서 늘 이름이 있는 질문에만 답한다.
+        `switch_grace_seconds`: `require_name`이 꺼져 있을 때, 소개 중인 상품이 바뀐 뒤 이 시간 동안만
+        이름을 요구한다. 0이면 바로 소개 중인 상품으로 답한다.
+        """
         self._load_seeds = load_seeds
         self._load_auction = load_auction
         self._defect_enabled = defect_enabled
         self._require_name = require_name
+        self._switch_grace_seconds = switch_grace_seconds
+        # 방송 → (마지막으로 본 소개 중 상품, 바뀐 시각)
+        self._current: dict[int, tuple[int | None, float]] = {}
         self._cooldown_seconds = cooldown_seconds
         self._max_per_minute = max_per_minute
         self._card_cache_seconds = card_cache_seconds
@@ -236,7 +246,7 @@ class Tier1Agent:
             policy=self._policy,
             current_product_id=current_product_id,
             auction=self._auction(live_id, match),
-            require_name=self._require_name,
+            require_name=self.requires_name(live_id),
         )
         if found is None:
             return Outcome.abstained, None
@@ -256,11 +266,30 @@ class Tier1Agent:
         self._answered_at[(live_id, found.key)] = now
         return Outcome.answered, found
 
+    def note_current_product(self, live_id: int, product_id: int | None) -> None:
+        """판정 요청마다 BE가 알려 준 소개 중 상품을 기록한다. 바뀌었으면 바뀐 시각을 남긴다.
+
+        게이트웨이가 다시 뜬 뒤 처음 보는 방송은 방금 바뀐 것으로 본다(전환 시각을 모르므로 안전한 쪽).
+        """
+        seen = self._current.get(live_id)
+        if seen is None or seen[0] != product_id:
+            self._current[live_id] = (product_id, self._clock())
+
+    def requires_name(self, live_id: int) -> bool:
+        """지금 이 방송에서 상품이 여러 개면 이름이 있는 질문에만 답해야 하는가."""
+        if self._require_name:
+            return True
+        if self._switch_grace_seconds <= 0:
+            return False
+        seen = self._current.get(live_id)
+        return seen is None or self._clock() - seen[1] < self._switch_grace_seconds
+
     def invalidate_cards(self, live_id: int) -> None:
         self._cards.pop(live_id, None)
 
     def clear_live(self, live_id: int) -> None:
         self._cards.pop(live_id, None)
+        self._current.pop(live_id, None)
         self._recent.pop(live_id, None)
         for key in [k for k in self._answered_at if k[0] == live_id]:
             del self._answered_at[key]

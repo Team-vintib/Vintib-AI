@@ -353,3 +353,52 @@ def test_worker_candidates_are_narrowed_to_the_product(fake_redis, monkeypatch):
     _send(service, "포장 어떻게 해요?", user_id=4)
     docs = Job(**json.loads(fake_redis.pushed[-1][1])).payload["docs"]
     assert [d["id"] for d in docs] == [1, 2, 3]
+
+
+# --- 상품 전환 직후에만 이름 요구 (설계 2.17) ------------------------------------
+
+
+def test_name_is_required_only_right_after_the_product_switch(fake_redis):
+    clock = _Clock()
+    service = _service(_field_rows(), clock=clock, require_name=False, switch_grace_seconds=60.0)
+
+    _send_with_product(service, "사이즈 뭐예요?", 101, user_id=1)
+    assert _answers(service) == []  # 처음 본 방송은 방금 바뀐 것으로 본다
+
+    clock.now += 60.0
+    _send_with_product(service, "사이즈 뭐예요?", 101, user_id=2)
+    assert _answers(service) == ["[리바이스 501] 등록된 사이즈 표기는 32입니다."]
+
+    # 상품을 넘긴 직후: 이름 없는 질문은 기권(앞 상품을 묻는 것일 수 있다), 이름 있는 질문은 답한다.
+    clock.now += 1.0
+    _send_with_product(service, "사이즈 뭐예요?", 102, user_id=3)
+    assert len(_answers(service)) == 1
+    _send_with_product(service, "리바이스 색상 알려주세요?", 102, user_id=4)
+    assert len(_answers(service)) == 1  # 색상 값이 없어 기권
+    _send_with_product(service, "리바이스 가격 알려주세요", 102, user_id=5)
+    assert "[리바이스 501] 등록된 가격은 78,000원입니다." in _answers(service)
+
+    clock.now += 60.0
+    _send_with_product(service, "사이즈 뭐예요?", 102, user_id=6)
+    assert "[스투시 후드] 등록된 사이즈 표기는 L입니다." in _answers(service)
+
+
+def test_grace_is_ignored_while_names_are_always_required():
+    tier1 = Tier1Agent(lambda live: [], cooldown_seconds=300, max_per_minute=6, clock=_Clock())
+    assert tier1.requires_name(LIVE) is False  # 둘 다 꺼져 있으면 바로 소개 중인 상품으로 답한다
+    strict = Tier1Agent(
+        lambda live: [],
+        cooldown_seconds=300,
+        max_per_minute=6,
+        require_name=True,
+        switch_grace_seconds=60.0,
+    )
+    strict.note_current_product(LIVE, 101)
+    assert strict.requires_name(LIVE) is True
+
+
+def test_single_product_live_is_not_affected_by_the_switch(fake_redis):
+    clock = _Clock()
+    service = _service([(1, SEED)], clock=clock, require_name=False, switch_grace_seconds=60.0)
+    _send_with_product(service, "총장 몇이에요?", None)
+    assert _answers(service) == ["등록된 실측치수는 총장 62cm입니다."]
