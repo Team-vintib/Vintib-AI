@@ -1,7 +1,7 @@
 # CH007 — 라이브 채팅 답변용 상품 정보 전달 (LIVE-007)
 
-> 상태: **설계 완료, 구현 전** (2026-12-07). AI 쪽 짝은 `docs/plans/AI/CH042-chat-agent.md` 2.15.
-> 요청 문서: `docs/requests/BE/051-chat-agent-product-fields.md`(이 계획을 반영하면 삭제한다).
+> 상태: **구현 완료·병합 (2026-12-07, PR #32)** — 배포만 남았다(AI 먼저). AI 쪽 짝은 `docs/plans/AI/CH042-chat-agent.md` 2.15.
+> 요청 문서: `docs/requests/BE/051-chat-agent-product-fields.md` — 반영해서 삭제했다.
 > 근거 코드: `origin/develop-BE` `d0751f67`(2026-12-07 확인).
 
 ## 배경/목표
@@ -50,13 +50,14 @@ AI가 채팅 질문 1건에 상품 정보로 바로 답한다(CH042 1단계). �
 
 ## 구현 목록
 
-- [ ] `ProductCard`에 `sizeLabel`, `color`, `description` + `ProductQueryAdapter.findCards`
-- [ ] `SeedChatDocumentRequest` 필드형으로 교체, `LiveProductService.seedChatRagDocument`가 카드에서 채움, `buildSeedContent` 삭제
-- [ ] `ModerateChatRequest.currentProductId` + `ChatMessageService` 배선
-- [ ] `AiClient.deleteChatProduct` + `unlinkProduct`에서 호출
-- [ ] `ProductUpdatedEvent` 발행, 라이브 리스너에서 다시 seed / 삭제 때 해제 알림
-- [ ] 테스트: 직렬화 필드 이름(snake_case), 해제·수정 시 AI 호출 여부, AI 실패가 해제·수정을 막지 않음
-- [ ] AI 배포 확인 뒤 BE 배포, `docs/requests/BE/051` 삭제
+- [x] `ProductCard`에 `sizeLabel`, `color`, `description` + `ProductQueryAdapter.findCards`
+- [x] `SeedChatDocumentRequest` 필드형으로 교체, `LiveProductService.seedChatRagDocument`가 카드에서 채움, `buildSeedContent` 삭제
+- [x] `ModerateChatRequest.currentProductId` + `ChatMessageService` 배선
+- [x] `AiClient.deleteChatProduct` + `unlinkProduct`에서 호출
+- [x] `ProductUpdatedEvent` 발행, 라이브 리스너에서 다시 seed / 삭제 때 해제 알림
+- [x] 테스트: 직렬화 필드 이름(snake_case), 해제·수정 시 AI 호출 여부, AI 실패가 해제·수정을 막지 않음
+- [x] `docs/requests/BE/051` 삭제
+- [ ] AI 배포 확인 뒤 BE 배포
 
 ## 확인이 필요한 미결정 사항
 
