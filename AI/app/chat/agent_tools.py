@@ -10,28 +10,76 @@
 세부 일치: 실측치수는 질문의 부위가 카드에 있을 때만 그 부위 값을 답한다. 질문에 카드에 없는
 부위가 하나라도 있으면 답하지 않는다(있는 부위만 답하면 묻지 않은 값을 답한 것이 된다).
 
-설계: docs/plans/AI/CH042-chat-agent.md (1.2, 1.10 "세부 일치")
+값이 없으면 답하지 않는다. 특히 하자 요약이 없다고 "하자 없음"으로 답하지 않는다 — 등록하지 않은 것과
+하자가 없는 것은 다르다(설계 2.4).
+
+경매: 현재 입찰가와 남은 시간은 숫자로 답하지 않는다. 답이 화면에 뜰 때는 값이 이미 바뀌었을 수 있고,
+같은 값이 시청 화면의 경매 창에 늘 보인다. 바뀌지 않는 값(입찰 단위, 시작가)만 숫자로 답한다. 금액은
+경매 창과 같은 포인트(`P`)로 쓴다(설계 2.15).
+
+설계: docs/plans/AI/CH042-chat-agent.md (1.2, 1.10 "세부 일치", 2.4, 2.5, 2.6, 2.15)
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 from app.chat.agent_card import ProductCard
 from app.chat.agent_slots import (
+    SLOT_BID_UNIT,
     SLOT_BUY_NOW_PRICE,
+    SLOT_COLOR,
     SLOT_CONDITION,
+    SLOT_CURRENT_BID,
     SLOT_MATERIAL,
     SLOT_MEASUREMENT,
+    SLOT_REFUND,
+    SLOT_SIZE_LABEL,
+    SLOT_TIME_LEFT,
     SlotMatch,
 )
 
 _POLICY_FILE = Path(__file__).resolve().parent / "data" / "agent_policy.json"
 
 AUCTION_NOTICE = "이 상품은 경매로 진행됩니다."
+AUCTION_LIVE_NOTICE = (
+    "현재 입찰가와 남은 시간은 화면의 경매 창에서 실시간으로 확인하실 수 있습니다."
+)
+AUCTION_READY_NOTICE = "아직 경매가 시작되지 않았습니다."
+AUCTION_OPEN_STATUSES = frozenset({"READY", "RUNNING"})
+
+# 색상 값 → 답변에 쓰는 이름. FE 등록 폼의 색상 14종(id는 소문자, 표시 이름)과 시드 데이터의 값.
+# 대소문자를 가리지 않는다. 표에 없는 값은 받은 그대로 쓴다.
+COLOR_NAMES = {
+    "black": "검정",
+    "white": "흰색",
+    "gray": "회색",
+    "red": "빨강",
+    "orange": "주황",
+    "pink": "분홍",
+    "yellow": "노랑",
+    "brown": "갈색",
+    "green": "초록",
+    "blue": "파랑",
+    "purple": "보라",
+    "beige": "베이지",
+    "navy": "네이비",
+    "mixed": "혼합",
+    "khaki": "카키",
+    "ivory": "아이보리",
+}
+# FE 등록 폼 사이즈 값 가운데 표시가 다른 것.
+SIZE_NAMES = {"free": "Free"}
+
+# 설명에 이 말이 있는 상품은 그 정책 항목을 1층이 답하지 않는다. 판매자 조건("교환·환불 불가")이
+# 플랫폼 일반 안내보다 우선이다(설계 2.6).
+_DESCRIPTION_OVERRIDES = {SLOT_REFUND: re.compile(r"환불|반품|교환")}
+# 답하기 전에 상품 카드(설명)를 봐야 하는 정책 항목.
+DESCRIPTION_OVERRIDE_SLOTS = frozenset(_DESCRIPTION_OVERRIDES)
 
 
 @dataclass(frozen=True)
@@ -92,11 +140,52 @@ def _material(match: SlotMatch, card: ProductCard) -> ToolResult | None:
 
 
 def _condition(match: SlotMatch, card: ProductCard) -> ToolResult | None:
+    if match.asks_defect:
+        return _defect(card)
     if not card.condition_grade:
         return None
     return ToolResult(
         answer=f"등록된 상태등급은 {card.condition_grade}입니다.",
         evidence=card.source,
+        doc_id=card.doc_id,
+    )
+
+
+def _defect(card: ProductCard) -> ToolResult | None:
+    if not card.defect_summary:
+        return None
+    return ToolResult(
+        answer=f"판매자가 등록한 하자는 '{card.defect_summary}'입니다.",
+        evidence=card.defect_summary,
+        detail="defect",
+        doc_id=card.doc_id,
+    )
+
+
+def color_name(value: str) -> str:
+    return COLOR_NAMES.get(value.strip().lower(), value.strip())
+
+
+def size_name(value: str) -> str:
+    return SIZE_NAMES.get(value.strip().lower(), value.strip())
+
+
+def _size_label(match: SlotMatch, card: ProductCard) -> ToolResult | None:
+    if not card.size_label:
+        return None
+    return ToolResult(
+        answer=f"등록된 사이즈 표기는 {size_name(card.size_label)}입니다.",
+        evidence=card.size_label,
+        doc_id=card.doc_id,
+    )
+
+
+def _color(match: SlotMatch, card: ProductCard) -> ToolResult | None:
+    if not card.color:
+        return None
+    return ToolResult(
+        answer=f"등록된 색상은 {color_name(card.color)}입니다.",
+        evidence=card.color,
         doc_id=card.doc_id,
     )
 
@@ -120,6 +209,8 @@ _CARD_TOOLS = {
     SLOT_MATERIAL: _material,
     SLOT_CONDITION: _condition,
     SLOT_BUY_NOW_PRICE: _buy_now_price,
+    SLOT_SIZE_LABEL: _size_label,
+    SLOT_COLOR: _color,
 }
 
 
@@ -146,3 +237,53 @@ def policy_tool(match: SlotMatch, policy: dict[str, str] | None = None) -> ToolR
     if not answer:
         return None
     return ToolResult(answer=answer, evidence=answer)
+
+
+def description_overrides(slot: str, card: ProductCard) -> bool:
+    """상품 설명에 이 정책 항목의 판매자 조건이 있는가. 있으면 정책 문서로 답하지 않는다."""
+    pattern = _DESCRIPTION_OVERRIDES.get(slot)
+    return bool(pattern and card.description and pattern.search(card.description))
+
+
+@dataclass(frozen=True)
+class AuctionState:
+    """BE 현재 경매 조회(`GET /api/lives/{liveId}/auctions/current`) 가운데 답에 쓰는 값."""
+
+    auction_id: int
+    product_id: int
+    status: str  # READY | RUNNING (끝난 경매는 BE가 내지 않는다)
+    start_price: int
+    bid_unit: int
+
+
+def _points(value: int) -> str:
+    return f"{value:,}P"
+
+
+def auction_tool(match: SlotMatch, auction: AuctionState) -> ToolResult | None:
+    """경매 항목 답. 시작 전·진행 중이 아니면 `None`."""
+    if auction.status not in AUCTION_OPEN_STATUSES:
+        return None
+    start = f"시작가는 {_points(auction.start_price)}입니다."
+    if match.slot in (SLOT_CURRENT_BID, SLOT_TIME_LEFT):
+        answer = (
+            AUCTION_LIVE_NOTICE
+            if auction.status == "RUNNING"
+            else f"{AUCTION_READY_NOTICE} {start}"
+        )
+    elif match.slot == SLOT_BID_UNIT:
+        answer = f"입찰 단위는 {_points(auction.bid_unit)}이고 {start}"
+    else:
+        return None
+    return ToolResult(
+        answer=answer,
+        evidence=f"auction:{auction.auction_id}:{auction.status}",
+        detail=f"{auction.auction_id}|{auction.status}",
+    )
+
+
+def auction_start_notice(auction: AuctionState) -> str | None:
+    """경매 상품의 즉시구매가 질문에 덧붙이는 시작가 문장."""
+    if auction.status not in AUCTION_OPEN_STATUSES:
+        return None
+    return f"{AUCTION_NOTICE} 시작가는 {_points(auction.start_price)}입니다."

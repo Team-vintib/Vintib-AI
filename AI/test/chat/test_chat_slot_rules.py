@@ -85,16 +85,11 @@ def test_decomposed_hangul_and_conjoining_jamo_are_normalized():
         "이 옷 진짜 예쁘네요 판매자님 감사합니다",
         "ㅅㅂ 이게 무슨 가격이야",
         # 1층이 답하지 않는 항목
-        "사이즈 뭐예요",
-        "색상 뭐예요",
         "정품인가요",
         "배송비 얼마예요",
         "교환 되나요?",
         "카드 할부 됨?",
         # 가격·경매 중 AI가 값을 모르는 것, 흥정
-        "지금 얼마까지 올랐어요",
-        "지금 입찰가 얼마임?",
-        "경매 남은시간 몇분임?",
         "입찰 어케 참여하나요 1만원단위로 올려야하나여",
         "네고 되나요",
         "8만원에 네고 ㄱㄴ?",
@@ -169,3 +164,68 @@ def test_explicit_buy_now_flag():
 def test_material_word_inside_other_word_is_not_material():
     # "만원단위"의 "원단"을 소재로 읽으면 안 된다.
     assert agent_slots._MATERIAL.search("1만원단위로올려야하나여") is None
+
+
+# --- 2단계: 사이즈 표기·색상·경매·하자 (설계 2.4, 2.5) ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "slot"),
+    [
+        ("사이즈 뭐예요?", agent_slots.SLOT_SIZE_LABEL),
+        ("사이즈 L 맞나요?", agent_slots.SLOT_SIZE_LABEL),
+        ("택 사이즈 프리임?", agent_slots.SLOT_SIZE_LABEL),
+        ("키츠네 M사이즈 맞음?", agent_slots.SLOT_SIZE_LABEL),  # "키"는 키 높이가 아니다
+        ("색상이 뭐예요?", agent_slots.SLOT_COLOR),
+        ("색상 블랙임?", agent_slots.SLOT_COLOR),
+        ("ㅂㄹ 색상인가요?", agent_slots.SLOT_COLOR),
+        ("경매 몇 분 남음?", agent_slots.SLOT_TIME_LEFT),
+        ("마감까지 남은시간 몇분이에요?", agent_slots.SLOT_TIME_LEFT),
+        ("지금 입찰가 얼마임?", agent_slots.SLOT_CURRENT_BID),
+        ("현재 최고가 얼마까지 올라갔나요?", agent_slots.SLOT_CURRENT_BID),
+        ("입찰 단위 얼마임?", agent_slots.SLOT_BID_UNIT),
+        ("경매 입찰 호가 단위 얼마씩 올려야 하나여", agent_slots.SLOT_BID_UNIT),
+    ],
+)
+def test_stage2_slots(text, slot):
+    match = classify(text)
+    assert match is not None and match.slot == slot
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 사이즈: 호칭 환산, 핏, 다른 재고, 교환·환불 조건, 정품 라벨
+        "105 입는 사람한테 맞나요?",
+        "키 175에 체중 70kg 대충 맞음?",
+        "혹시 L사이즈도 재고 있나요?",
+        "혹시 XL는 없음?",
+        "케어라벨에 정품 택이 달려 있나요?",
+        "사이즈 어떻게 재신 건가요?",
+        # 색상: 톤 비교, 실물, 부위 색, 다른 색 재고, 초성이 색이 아닌 말
+        "밝은 청색인가요 아니면 진청인가요?",
+        "실물 색상이 정확히 어떤 베이지 톤인가요?",
+        "안감도 파란색인가요?",
+        "블랙 말고 화이트도 있나요?",
+        "착용감 ㅂㄹ 안 빡빡한가요?",
+        "크림 ㅂㅈㅅ도 같이 보내주나요?",
+        "이거 리바이스 화이트탭 정품인가요?",
+        # 경매: 참여 방법, 바느질 마감
+        "경매 입찰 어케 참여하나요?",
+        "혹시 마감부분 보풀 있나요?",
+    ],
+)
+def test_stage2_abstains(text):
+    assert classify(text) is None
+
+
+def test_size_as_a_condition_goes_to_refund():
+    match = classify("사이즈 안 맞으면 환불 돼요?")
+    assert match is not None and match.slot == SLOT_REFUND
+
+
+def test_defect_questions_only_when_enabled():
+    assert classify("하자 있나요?") is None  # 기본은 1단계와 같다
+    match = classify("하자 있나요?", defect=True)
+    assert match is not None and match.slot == SLOT_CONDITION and match.asks_defect
+    assert classify("하자 사진 보여주세요", defect=True) is None
