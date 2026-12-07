@@ -13,20 +13,31 @@
 
 모호 묶음(A와 C의 항목이 다른 질문)은 1·3의 분모에서 빼고 2에만 넣는다.
 
-설계: docs/plans/AI/CH042-chat-agent.md (1.3, 1.7, 1.10)
+카드는 상품 필드(BE 필드 seed와 같은 이름)로 만든다. 필드가 없는 행은 seed 문장을 읽는다.
+
+2단계에서 더한 평가(설계 2.8, 2.10):
+
+- 경매(`evaluate_auction`): 경매 상품마다 가짜 경매 상태(시작 전·진행 중)를 주고 경매 항목 답을 잰다.
+  정답은 질문의 경매 라벨(`dynamic` 현재 입찰가·남은 시간, `unit` 입찰 단위)로 정한다.
+- 여러 상품 방송(`evaluate_multi_product`): 같은 분할의 상품 몇 건을 한 방송으로 묶고, 그중 하나를 소개 중인
+  상품으로 둔 채 다른 상품의 질문을 넣는다. 다른 상품의 질문에 그 상품이 아닌 상품의 값으로 답하면 오답이다.
+
+설계: docs/plans/AI/CH042-chat-agent.md (1.3, 1.7, 1.10, 2.8, 2.10)
 """
 
 from __future__ import annotations
 
 import json
+import random
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.chat import agent
-from app.chat.agent_card import ProductCard, parse_seed
-from app.chat.agent_slots import TIER1_SLOTS
+from app.chat.agent_card import ProductCard, card_from_fields, parse_seed
+from app.chat.agent_slots import AUCTION_SLOTS, TIER1_SLOTS
+from app.chat.agent_tools import AuctionState
 
 _DATA_DIR = Path(__file__).resolve().parent / "data"
 PRODUCTS_FILE = _DATA_DIR / "agent_eval_products.jsonl"
@@ -102,17 +113,25 @@ class Tier1Eval:
         return sum(self.response_rate(slot) for slot in slots) / len(slots) if slots else 0.0
 
 
+def product_card(pid: int, product: dict) -> ProductCard | None:
+    """평가셋 상품 한 건의 카드. 문서 id는 상품 id로 둔다(어느 상품 값으로 답했는지 보려고)."""
+    if product.get("fields"):
+        return card_from_fields(pid, product["fields"])
+    return parse_seed(pid, product["seed_sentence"])
+
+
+def _cards(products: dict[int, dict]) -> dict[int, ProductCard]:
+    return {pid: card for pid, p in products.items() if (card := product_card(pid, p)) is not None}
+
+
 def evaluate(questions: list[dict], products: dict[int, dict]) -> Tier1Eval:
-    cards: dict[int, list[ProductCard]] = defaultdict(list)
-    for pid, product in products.items():
-        card = parse_seed(pid, product["seed_sentence"])
-        if card is not None:
-            cards[pid].append(card)
+    cards = _cards(products)
 
     result = Tier1Eval()
     for question in questions:
         result.total += 1
-        found = agent.decide(question["text"], cards[question["product_id"]])
+        card = cards.get(question["product_id"])
+        found = agent.decide(question["text"], [card] if card else [])
         gold = question["slot"]
         allowed = question["tier1"] and not question["ambiguous"]
 
@@ -183,3 +202,157 @@ def format_report(name: str, result: Tier1Eval) -> str:
     )
     lines.append(f"  말투별 응답: {styles}")
     return "\n".join(lines)
+
+
+# -- 경매 -------------------------------------------------------------------------
+
+
+@dataclass
+class AuctionEval:
+    """경매 상품의 질문 전부에 가짜 경매 상태를 주고 잰 결과."""
+
+    status: str
+    total: int = 0
+    answerable: int = 0  # 경매 라벨이 있는 질문(모호 제외)
+    correct: int = 0
+    answered: int = 0  # 경매 항목으로 나간 답
+    wrong: int = 0  # 경매 라벨과 맞지 않는 경매 답
+    failures: list[Failure] = field(default_factory=list)
+
+    @property
+    def wrong_rate(self) -> float:
+        return self.wrong / self.answered if self.answered else 0.0
+
+    @property
+    def response_rate(self) -> float:
+        return self.correct / self.answerable if self.answerable else 0.0
+
+
+_AUCTION_LABEL_SLOTS = {"dynamic": {"current_bid", "time_left"}, "unit": {"bid_method"}}
+
+
+def evaluate_auction(
+    questions: list[dict], products: dict[int, dict], status: str = "RUNNING"
+) -> AuctionEval:
+    """경매 항목 답을 잰다. 현재 입찰가와 남은 시간은 같은 안내 문장이므로 둘을 바꿔 답해도 맞다."""
+    cards = _cards(products)
+    result = AuctionEval(status=status)
+    for question in questions:
+        pid = question["product_id"]
+        card = cards.get(pid)
+        if card is None or not card.is_auction:
+            continue
+        auction = AuctionState(
+            auction_id=pid, product_id=pid, status=status, start_price=10000, bid_unit=1000
+        )
+        result.total += 1
+        label = question.get("auction")
+        if label and not question["ambiguous"]:
+            result.answerable += 1
+        found = agent.decide(question["text"], [card], auction=auction)
+        if found is None or found.slot not in AUCTION_SLOTS:
+            continue
+        result.answered += 1
+        if label and found.slot in _AUCTION_LABEL_SLOTS[label]:
+            if not question["ambiguous"]:
+                result.correct += 1
+            continue
+        result.wrong += 1
+        result.failures.append(
+            Failure(
+                "wrong_auction",
+                question["id"],
+                question["text"],
+                question["slot"],
+                found.slot,
+                found.answer,
+            )
+        )
+    return result
+
+
+# -- 여러 상품 방송 --------------------------------------------------------------------
+
+
+@dataclass
+class MultiProductEval:
+    """가짜 여러 상품 방송에서 소개 중이 아닌 상품의 질문을 넣은 결과."""
+
+    other_questions: int = 0  # 소개 중이 아닌 상품의 질문 수(질문 × 소개 중 상품)
+    answered_other: int = 0  # 그중 상품 카드로 답이 나간 수
+    wrong_product: int = 0  # 그 상품이 아닌 상품(대개 소개 중인 상품)의 값으로 답함
+    current_questions: int = 0
+    answered_current: int = 0
+    examples: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def wrong_product_rate(self) -> float:
+        return self.wrong_product / self.other_questions if self.other_questions else 0.0
+
+
+def fake_lives(products: dict[int, dict], size: int = 4, seed: int = 1) -> list[list[int]]:
+    """같은 분할의 상품을 `size`건씩 한 방송으로 묶는다(시험 상품과 학습 상품을 섞지 않는다)."""
+    lives: list[list[int]] = []
+    for split in SPLITS:
+        ids = sorted(pid for pid, p in products.items() if p["split"] == split)
+        random.Random(seed).shuffle(ids)
+        lives += [ids[i : i + size] for i in range(0, len(ids), size) if len(ids[i : i + size]) > 1]
+    return lives
+
+
+def evaluate_multi_product(
+    questions: list[dict],
+    products: dict[int, dict],
+    *,
+    size: int = 4,
+    require_name: bool = False,
+) -> MultiProductEval:
+    """방송마다 편성 상품을 하나씩 돌아가며 소개 중으로 두고, 방송 안 모든 상품의 질문을 넣는다."""
+    cards = _cards(products)
+    by_product: dict[int, list[dict]] = {}
+    for question in questions:
+        by_product.setdefault(question["product_id"], []).append(question)
+
+    result = MultiProductEval()
+    for live in fake_lives(products, size=size):
+        live_cards = [cards[pid] for pid in live if pid in cards]
+        for current in live:
+            for pid in live:
+                for question in by_product.get(pid, []):
+                    found = agent.decide(
+                        question["text"],
+                        live_cards,
+                        current_product_id=current,
+                        require_name=require_name,
+                    )
+                    on_card = found is not None and found.doc_id is not None
+                    if pid == current:
+                        result.current_questions += 1
+                        result.answered_current += on_card
+                        continue
+                    result.other_questions += 1
+                    if not on_card:
+                        continue
+                    result.answered_other += 1
+                    if found.doc_id != pid:
+                        result.wrong_product += 1
+                        if len(result.examples) < 5:
+                            result.examples.append((question["text"], found.answer))
+    return result
+
+
+def format_auction_report(name: str, result: AuctionEval) -> str:
+    return (
+        f"[{name}] 경매 {result.status}: 경매 상품 질문 {result.total}개, 경매 답 {result.answered}개, "
+        f"오답 {result.wrong}/{result.answered} = {result.wrong_rate:.1%}, "
+        f"응답 {result.correct}/{result.answerable} = {result.response_rate:.1%}"
+    )
+
+
+def format_multi_report(name: str, result: MultiProductEval) -> str:
+    return (
+        f"[{name}] 여러 상품 방송: 다른 상품 질문 {result.other_questions}개 중 카드 답 "
+        f"{result.answered_other}개, 다른 상품 값으로 답함 {result.wrong_product} = "
+        f"{result.wrong_product_rate:.1%} / 소개 중 상품 질문 {result.current_questions}개 중 카드 답 "
+        f"{result.answered_current}개"
+    )

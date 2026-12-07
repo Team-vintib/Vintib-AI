@@ -6,13 +6,18 @@
 - 오답률 2% 이하
 - 답하면 안 되는 질문에 답한 비율 2% 이하
 - 응답률(1층 항목별 단순 평균) 50% 이상
+
+2단계(설계 2.10)에서 더한 것:
+
+- 경매 항목 오답률 2% 이하(가짜 경매 상태: 시작 전, 진행 중)
+- 가짜 여러 상품 방송에서 다른 상품 질문에 다른 상품 값으로 답한 비율 2% 이하(운영 설정 기준)
 """
 
 import json
 
 import pytest
 
-from app.chat import agent_eval
+from app.chat import agent_eval, registry
 from app.chat.agent_card import parse_seed
 from app.chat.agent_slots import TIER1_SLOTS
 from app.chat.eval_dataset import NORMAL, build_set_a, build_set_b, build_set_d
@@ -34,8 +39,9 @@ def test_evalset_shape(products):
     assert {q["split"] for q in questions} == set(agent_eval.SPLITS)
     # 같은 상품의 질문이 두 분할에 걸치지 않는다.
     assert all(q["split"] == products[q["product_id"]]["split"] for q in questions)
-    # seed 문장은 전부 카드로 읽힌다.
+    # seed 문장은 전부 카드로 읽히고, 상품 필드로도 카드가 만들어진다.
     assert all(parse_seed(pid, p["seed_sentence"]) is not None for pid, p in products.items())
+    assert all(agent_eval.product_card(pid, p).product_id == pid for pid, p in products.items())
 
 
 @pytest.mark.parametrize("split", agent_eval.SPLITS)
@@ -55,13 +61,17 @@ def test_every_tier1_slot_is_exercised(products):
 
 
 def test_non_questions_get_no_answer(products):
-    card = parse_seed(0, next(iter(products.values()))["seed_sentence"])
+    pid, product = next(iter(products.items()))
+    card = agent_eval.product_card(pid, product)  # 사이즈 표기·색상까지 있는 카드
     mock_file = agent_eval.QUESTIONS_FILE.parent / "mock_comments.json"
     texts = [row["content"] for row in json.loads(mock_file.read_text(encoding="utf-8"))]
-    # mock_comments의 질문(사이즈 재고, 배송 기간, 매장 위치)은 1층 항목이 아니다.
+    # mock_comments의 질문(배송 기간, 매장 위치)은 1층 항목이 아니다. "M 사이즈 있나요?"는 2단계부터
+    # 사이즈 표기 질문이다 — 상품이 한 벌이라 등록된 표기를 말하면 답이 된다(네/아니요는 붙이지 않는다).
     for cases in (build_set_a(), build_set_b(), build_set_d()):
         texts += [case.comment for case in cases if case.expected == NORMAL]
-    assert agent_eval.evaluate_out_of_domain(texts, card) == []
+    answered = agent_eval.evaluate_out_of_domain(texts, card)
+    assert {answer for _, answer in answered} <= {"등록된 사이즈 표기는 M입니다."}
+    assert all("사이즈 있나요" in text for text, _ in answered)
 
 
 def test_evaluate_counts_wrong_slot_and_should_not_answer():
@@ -98,3 +108,23 @@ def test_evaluate_counts_wrong_slot_and_should_not_answer():
         "wrong_slot",
         "wrong_value",
     ]
+
+
+@pytest.mark.parametrize("status", ["READY", "RUNNING"])
+@pytest.mark.parametrize("split", agent_eval.SPLITS)
+def test_auction_answers_stay_within_the_fixed_criteria(products, split, status):
+    result = agent_eval.evaluate_auction(agent_eval.load_questions(split=split), products, status)
+    report = agent_eval.format_auction_report(split, result)
+    assert result.answered > 0, report
+    assert result.wrong_rate <= MAX_WRONG_RATE, report
+
+
+def test_multi_product_lives_do_not_answer_with_another_products_value(products):
+    result = agent_eval.evaluate_multi_product(
+        agent_eval.load_questions(),
+        products,
+        require_name=registry.AGENT_MULTI_PRODUCT_REQUIRE_NAME,
+    )
+    report = agent_eval.format_multi_report("all", result)
+    assert result.answered_other > 0, report  # 이름으로 다른 상품을 가리킨 질문에는 답한다
+    assert result.wrong_product_rate <= MAX_WRONG_RATE, report
