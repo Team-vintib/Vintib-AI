@@ -1,5 +1,7 @@
 package com.ssafy.backend.chat.service;
 
+import static org.mockito.Mockito.verify;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -91,7 +93,7 @@ class ChatMessageServiceTest {
         when(liveRepository.findById(LIVE_ID)).thenReturn(Optional.of(live));
         when(memberRepository.findById(SENDER_ID)).thenReturn(Optional.of(viewer()));
         stubSaveReturnsArgumentWithId(10L);
-        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any()))
+        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any(), any()))
                 .thenReturn(new ModerateChatResponse("NORMAL", "PASS", "clean"));
 
         ChatSendOutcome result = chatMessageService.send(SENDER_ID, LIVE_ID, "사이즈 M 맞나요?", "tmp-1");
@@ -107,7 +109,7 @@ class ChatMessageServiceTest {
         when(liveRepository.findById(LIVE_ID)).thenReturn(Optional.of(live));
         when(memberRepository.findById(SENDER_ID)).thenReturn(Optional.of(viewer()));
         stubSaveReturnsArgumentWithId(11L);
-        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any()))
+        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any(), any()))
                 .thenReturn(new ModerateChatResponse("ABUSIVE", "BLOCK", "abuse:term"));
 
         ChatSendOutcome result = chatMessageService.send(SENDER_ID, LIVE_ID, "욕설성 발언", "tmp-2");
@@ -124,7 +126,7 @@ class ChatMessageServiceTest {
         when(liveRepository.findById(LIVE_ID)).thenReturn(Optional.of(live));
         when(memberRepository.findById(SENDER_ID)).thenReturn(Optional.of(viewer()));
         stubSaveReturnsArgumentWithId(13L);
-        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any()))
+        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any(), any()))
                 .thenReturn(new ModerateChatResponse("TIMED_OUT", "BLOCK", "user_timed_out", 15.0));
 
         ChatSendOutcome result = chatMessageService.send(SENDER_ID, LIVE_ID, "아무 메시지", "tmp-mute");
@@ -140,7 +142,7 @@ class ChatMessageServiceTest {
         when(liveRepository.findById(LIVE_ID)).thenReturn(Optional.of(live));
         when(memberRepository.findById(SENDER_ID)).thenReturn(Optional.of(viewer()));
         stubSaveReturnsArgumentWithId(12L);
-        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any()))
+        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any(), any()))
                 .thenThrow(new RestClientException("connection refused"));
 
         ChatSendOutcome result = chatMessageService.send(SENDER_ID, LIVE_ID, "안녕하세요", "tmp-3");
@@ -205,5 +207,22 @@ class ChatMessageServiceTest {
 
         assertThat(saved.get(0).createdAt())
                 .isEqualTo(LocalDateTime.ofInstant(answeredAt, ZoneId.systemDefault()));
+    }
+
+    @Test
+    void 판정_요청에_지금_소개_중인_상품을_싣는다() {
+        // AI가 상품 이름 없는 질문을 어느 상품에 대한 것으로 볼지 정하는 데 쓴다(CH007).
+        setUpChatMessageService();
+        Live live = live();
+        live.changeCurrentProduct(77L);
+        when(liveRepository.findById(LIVE_ID)).thenReturn(Optional.of(live));
+        when(memberRepository.findById(SENDER_ID)).thenReturn(Optional.of(viewer()));
+        stubSaveReturnsArgumentWithId(10L);
+        when(aiClient.moderateChatMessage(anyLong(), anyLong(), anyLong(), anyString(), any(), any()))
+                .thenReturn(new ModerateChatResponse("NORMAL", "PASS", "clean"));
+
+        chatMessageService.send(SENDER_ID, LIVE_ID, "사이즈 몇이에요?", "tmp-1");
+
+        verify(aiClient).moderateChatMessage(eq(LIVE_ID), eq(10L), eq(SENDER_ID), eq("사이즈 몇이에요?"), any(), eq(77L));
     }
 }

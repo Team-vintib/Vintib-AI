@@ -583,4 +583,19 @@ class ProductCommandServiceTest {
 
         assertThat(response.price()).isEqualTo(50_000L);
     }
+
+    @Test
+    void 상품을_수정하면_수정_이벤트를_발행한다() {
+        // 편성된 방송의 채팅 근거 문서는 커밋 후 라이브 쪽 리스너가 다시 보낸다(CH007).
+        when(seller.getId()).thenReturn(SELLER_ID);
+        Product product = Product.builder().seller(seller).title("빈티지 자켓").build();
+        ReflectionTestUtils.setField(product, "id", 1L);
+        when(productRepository.findById(1L)).thenReturn(Optional.of(product));
+        ProductUpdateRequest request = new ProductUpdateRequest(
+                "수정된 제목", null, null, null, null, null, null, null, null, null, null, null, null, null);
+
+        productCommandService.updateProduct(SELLER_ID, 1L, request);
+
+        verify(eventPublisher).publishEvent(new ProductUpdatedEvent(1L));
+    }
 }
