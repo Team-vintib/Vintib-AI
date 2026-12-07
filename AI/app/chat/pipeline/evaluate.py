@@ -295,6 +295,20 @@ def _agent_lines() -> list[str]:
                 f"{auction.correct}/{auction.answerable} ({_fmt_pct(auction.response_rate)}) |"
             )
     lines.append("")
+    # 하자(가짜 하자 요약, 사람이 붙인 하자 라벨, 설계 2.18.3).
+    lines += ["| 묶음 | 하자 답 | 오답률 | 응답률 |", "| --- | --- | --- | --- |"]
+    defect_labels = agent_eval.load_defect_labels()
+    for split in agent_eval.SPLITS:
+        defect = agent_eval.evaluate_defect(
+            agent_eval.load_questions(split=split), products, defect_labels
+        )
+        print("[evaluate] " + agent_eval.format_defect_report(f"Set E {split}", defect))
+        lines.append(
+            f"| {split} | {defect.answered} | "
+            f"{defect.wrong}/{defect.answered} ({_fmt_pct(defect.wrong_rate)}) | "
+            f"{defect.correct}/{defect.labeled_true} ({_fmt_pct(defect.response_rate)}) |"
+        )
+    lines.append("")
     lines += [
         "| 여러 상품 방송 | 다른 상품 질문 | 카드 답 | 다른 상품 값으로 답함 |",
         "| --- | --- | --- | --- |",

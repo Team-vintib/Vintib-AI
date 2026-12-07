@@ -19,6 +19,8 @@
 
 - 경매(`evaluate_auction`): 경매 상품마다 가짜 경매 상태(시작 전·진행 중)를 주고 경매 항목 답을 잰다.
   정답은 질문의 경매 라벨(`dynamic` 현재 입찰가·남은 시간, `unit` 입찰 단위)로 정한다.
+- 하자(`evaluate_defect`, 2.18.3): 모든 상품에 가짜 하자 요약을 붙이고 하자 답을 잰다. 정답은 사람이 붙인 하자
+  라벨(`agent_eval_manual_labels.json`의 `defect`)이다. 라벨이 거짓이거나 없는 질문에 하자 답이 나가면 오답이다.
 - 여러 상품 방송(`evaluate_multi_product`): 같은 분할의 상품 몇 건을 한 방송으로 묶고, 그중 하나를 소개 중인
   상품으로 둔 채 다른 상품의 질문을 넣는다. 다른 상품의 질문에 그 상품이 아닌 상품의 값으로 답하면 오답이다.
 
@@ -31,7 +33,7 @@ import json
 import random
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from app.chat import agent
@@ -42,6 +44,9 @@ from app.chat.agent_tools import AuctionState
 _DATA_DIR = Path(__file__).resolve().parent / "data"
 PRODUCTS_FILE = _DATA_DIR / "agent_eval_products.jsonl"
 QUESTIONS_FILE = _DATA_DIR / "agent_eval_questions.jsonl"
+MANUAL_LABELS_FILE = _DATA_DIR / "agent_eval_manual_labels.json"
+# 하자 평가에서 모든 상품에 붙이는 가짜 하자 요약(CH042 2.18.3). 수집 카드에는 하자 값이 없다.
+FAKE_DEFECT_SUMMARY = "밑단 오염, 우측 소매 실밥 풀림"
 
 SPLITS = ("train", "dev", "test")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -269,6 +274,74 @@ def evaluate_auction(
             )
         )
     return result
+
+
+# -- 하자 -------------------------------------------------------------------------
+
+
+def load_defect_labels(path: Path = MANUAL_LABELS_FILE) -> dict[str, bool]:
+    return json.loads(path.read_text(encoding="utf-8")).get("defect", {})
+
+
+@dataclass
+class DefectEval:
+    """모든 상품에 가짜 하자 요약을 붙이고 하자 답을 잰 결과."""
+
+    labeled_true: int = 0  # 하자를 묻는다고 라벨이 붙은 질문
+    answered: int = 0  # 하자 답이 나간 질문
+    correct: int = 0
+    wrong: int = 0
+    failures: list[Failure] = field(default_factory=list)
+
+    @property
+    def wrong_rate(self) -> float:
+        return self.wrong / self.answered if self.answered else 0.0
+
+    @property
+    def response_rate(self) -> float:
+        return self.correct / self.labeled_true if self.labeled_true else 0.0
+
+
+def evaluate_defect(
+    questions: list[dict], products: dict[int, dict], labels: dict[str, bool]
+) -> DefectEval:
+    cards = _cards(products)
+    result = DefectEval()
+    for question in questions:
+        card = cards.get(question["product_id"])
+        if card is None:
+            continue
+        card = replace(card, defect_summary=FAKE_DEFECT_SUMMARY)
+        label = labels.get(question["id"], False)
+        result.labeled_true += int(label)
+        found = agent.decide(question["text"], [card], defect=True)
+        if found is None or not found.key.endswith("|defect"):
+            continue
+        result.answered += 1
+        if label:
+            result.correct += 1
+            continue
+        result.wrong += 1
+        result.failures.append(
+            Failure(
+                "wrong_defect",
+                question["id"],
+                question["text"],
+                question["slot"],
+                found.slot,
+                found.answer,
+            )
+        )
+    return result
+
+
+def format_defect_report(name: str, result: DefectEval) -> str:
+    lines = [
+        f"{name} 하자: 답 {result.answered}, 오답 {result.wrong} ({result.wrong_rate:.1%}), "
+        f"응답 {result.correct}/{result.labeled_true} ({result.response_rate:.1%})"
+    ]
+    lines += [f"  - {f.question_id} {f.text!r} → {f.answer!r}" for f in result.failures]
+    return "\n".join(lines)
 
 
 # -- 여러 상품 방송 --------------------------------------------------------------------

@@ -42,12 +42,13 @@ from datetime import UTC, datetime
 from functools import lru_cache
 
 from app.chat import grounding, rag_store, registry
-from app.chat.agent import Outcome, Tier1Agent, ticket_for
+from app.chat.agent import Outcome, Tier1Agent, Tier1Answer, ticket_for
 from app.chat.agent_card import build_seed_sentence, resolve_product
 from app.chat.agent_slots import SlotMatch
 from app.chat.agent_tools import AuctionState
 from app.chat.answers import AnswerNotFound, AnswerStore, build_answer_store
 from app.chat.classifier import AbuseClassifier, build_classifier
+from app.chat.decision_log import DecisionLog, DecisionRecord
 from app.chat.faq import Cluster, QuestionClusterer, QuestionDetector
 from app.chat.schemas import (
     AnswerListResponse,
@@ -88,6 +89,7 @@ class ChatModerationService:
         *,
         timeout_tracker: UserTimeoutTracker | None = None,
         agent: Tier1Agent | None = None,
+        decision_log: DecisionLog | None = None,
         grounding_check: bool = registry.GROUNDING_CHECK_ENABLED,
         abuse_threshold: float = registry.ABUSE_THRESHOLD,
         min_cluster_size: int = registry.MIN_CLUSTER_SIZE,
@@ -98,6 +100,7 @@ class ChatModerationService:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._spam = spam_detector
+        self._decision_log = decision_log
         self._classifier = classifier
         self._questions = question_detector
         self._clusterer = clusterer
@@ -204,6 +207,7 @@ class ChatModerationService:
                 request.content,
                 slot_match,
                 current_product_id=request.current_product_id,
+                message_id=request.message_id,
                 fallback=enqueue_job,
             )
 
@@ -253,11 +257,16 @@ class ChatModerationService:
         match: SlotMatch,
         *,
         current_product_id: int | None = None,
+        message_id: int | None = None,
         fallback: Callable[[], None] | None,
     ) -> Callable[[], None]:
         def job() -> None:
             answered = self._try_agent_answer(
-                live_id, question, match, current_product_id=current_product_id
+                live_id,
+                question,
+                match,
+                current_product_id=current_product_id,
+                message_id=message_id,
             )
             if not answered and fallback is not None:
                 fallback()
@@ -271,6 +280,7 @@ class ChatModerationService:
         match: SlotMatch,
         *,
         current_product_id: int | None = None,
+        message_id: int | None = None,
     ) -> bool:
         """1층 답변을 시도한다. 이 질문을 1층이 맡았으면(답했거나 방금 같은 답을 냈으면) `True`.
 
@@ -285,6 +295,9 @@ class ChatModerationService:
         except Exception:  # noqa: BLE001 — DB 장애 등. 기권하고 기존 흐름으로 넘긴다
             logger.exception("채팅 에이전트 1층 답변 실패(live_id=%s) — 기권", live_id)
             return False
+        self._record_decision(
+            live_id, message_id, question, match, current_product_id, outcome, found
+        )
         if outcome is Outcome.abstained or found is None:
             return outcome is Outcome.suppressed
 
@@ -303,6 +316,41 @@ class ChatModerationService:
             )
         )
         return True
+
+    def _record_decision(
+        self,
+        live_id: int,
+        message_id: int | None,
+        question: str,
+        match: SlotMatch,
+        current_product_id: int | None,
+        outcome: Outcome,
+        found: Tier1Answer | None,
+    ) -> None:
+        """판정 1건을 기록 큐에 넣는다(CH042 2.18.1). 실패해도 판정에는 영향이 없다."""
+        if self._decision_log is None or self._agent is None:
+            return
+        try:
+            context = self._agent.decision_context(live_id, question)
+            self._decision_log.record(
+                DecisionRecord(
+                    live_id=live_id,
+                    message_id=message_id,
+                    content=question,
+                    slot=match.slot,
+                    detail="defect" if match.asks_defect else None,
+                    current_product_id=current_product_id,
+                    product_count=context.product_count,
+                    seconds_since_switch=context.seconds_since_switch,
+                    named_product_id=context.named_product_id,
+                    outcome=outcome.value,
+                    answered_product_id=found.product_id if found is not None else None,
+                    source_id=found.source_id if found is not None else None,
+                    products=context.products or None,
+                )
+            )
+        except Exception:  # noqa: BLE001 — 기록은 보조 기능이다
+            logger.warning("판정 기록 실패(live_id=%s)", live_id, exc_info=True)
 
     # -- 답변 생성: chat_rag job 큐 -----------------------------------------
     def _make_enqueue_job(self, cluster: Cluster) -> Callable[[], None]:
@@ -510,6 +558,18 @@ def build_tier1_agent() -> Tier1Agent:
     )
 
 
+def build_decision_log() -> DecisionLog | None:
+    """운영 설정의 판정 기록기(CH042 2.18.1). 꺼져 있으면 `None`. 쓰는 스레드를 바로 띄운다."""
+    if not registry.AGENT_DECISION_LOG_ENABLED:
+        return None
+    log = DecisionLog(
+        queue_size=registry.AGENT_DECISION_LOG_QUEUE_SIZE,
+        retention_days=registry.AGENT_DECISION_LOG_RETENTION_DAYS,
+    )
+    log.start()
+    return log
+
+
 @lru_cache
 def get_chat_service() -> ChatModerationService:
     """FastAPI 의존성 주입용 서비스 프로바이더(싱글턴).
@@ -527,4 +587,5 @@ def get_chat_service() -> ChatModerationService:
         ),
         answer_store=build_answer_store(),
         agent=build_tier1_agent() if registry.AGENT_TIER1_ENABLED else None,
+        decision_log=build_decision_log() if registry.AGENT_TIER1_ENABLED else None,
     )
