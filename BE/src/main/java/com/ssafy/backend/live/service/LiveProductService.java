@@ -1,6 +1,7 @@
 package com.ssafy.backend.live.service;
 
 import com.ssafy.backend.global.client.AiClient;
+import com.ssafy.backend.global.client.dto.SeedChatDocumentRequest;
 import com.ssafy.backend.global.exception.CustomException;
 import com.ssafy.backend.global.exception.ErrorCode;
 import com.ssafy.backend.live.dto.request.LiveProductLinkRequest;
@@ -125,6 +126,8 @@ public class LiveProductService {
                 .orElseThrow(() -> new CustomException(ErrorCode.LIVE_PRODUCT_NOT_FOUND));
 
         linked.unlink(LocalDateTime.now());
+        // 해제한 상품의 seed가 방송 내내 답변 근거로 남지 않게 한다(CH007).
+        deleteChatProduct(liveId, productId);
     }
 
     /**
@@ -221,45 +224,58 @@ public class LiveProductService {
     }
 
     /**
-     * 상품 편성 시점에 그 상품 정보를 반복질문 근거 문서로 seed한다(-571, CH024). 판매자
-     * 실시간 발언(STT) 캡처 파이프라인이 아직 없어서, 가격·사이즈 같은 질문도 근거가 하나도
-     * 없어 항상 무응답이었다 — 이미 DB에 있는 상품 정보만으로도 답할 수 있는 질문은 이걸로
-     * 채운다. 실패해도(AI 장애 등) 편성 자체는 막지 않는다 — 보조 기능이다.
+     * 상품 정보를 반복질문·채팅 에이전트 근거 문서로 seed한다(-571, CH024). 판매자 실시간 발언(STT)
+     * 캡처 파이프라인이 아직 없어서, 이미 DB에 있는 상품 정보만으로도 답할 수 있는 질문은 이걸로
+     * 채운다. 실패해도(AI 장애 등) 편성·수정 자체는 막지 않는다 — 보조 기능이다.
+     *
+     * <p>필드를 나눠 보낸다(CH007). 한 줄 문장은 AI가 같은 형식으로 만든다.
      */
-    private void seedChatRagDocument(Long liveId, ProductCard card) {
+    public void seedChatRagDocument(Long liveId, ProductCard card) {
         if (card == null) {
             return;
         }
         try {
-            aiClient.seedChatRagDocument(liveId, buildSeedContent(card));
+            aiClient.seedChatRagDocument(liveId, toSeedRequest(card));
         } catch (RestClientException e) {
             log.warn("반복질문 근거 문서 seed 실패(liveId={}, productId={}): {}", liveId, card.id(), e.getMessage());
         }
     }
 
-    private String buildSeedContent(ProductCard card) {
-        StringBuilder content = new StringBuilder(card.title());
-        if (card.brandName() != null) {
-            content.append(" (").append(card.brandName()).append(")");
+    /** 편성 해제·삭제된 상품의 근거 문서를 AI에서 지운다(CH007). 실패해도 해제·삭제는 막지 않는다. */
+    public void deleteChatProduct(Long liveId, Long productId) {
+        try {
+            aiClient.deleteChatProduct(liveId, productId);
+        } catch (RestClientException e) {
+            log.warn("반복질문 근거 문서 해제 실패(liveId={}, productId={}): {}", liveId, productId, e.getMessage());
         }
-        if (card.conditionGrade() != null) {
-            content.append(", 상태등급 ").append(card.conditionGrade());
-        }
-        if (card.material() != null) {
-            content.append(", 소재 ").append(card.material());
-        }
-        if (card.measurements() != null && !card.measurements().isEmpty()) {
-            String measurements = card.measurements().entrySet().stream()
-                    .map(entry -> entry.getKey() + " " + entry.getValue() + "cm")
-                    .collect(Collectors.joining(", "));
-            content.append(", 실측치수는 ").append(measurements).append("입니다");
-        }
-        if (card.price() != null) {
-            content.append(". 가격은 ").append(card.price()).append("원입니다.");
-        } else {
-            content.append(". 가격은 경매로 진행됩니다.");
-        }
-        return content.toString();
     }
 
+    /**
+     * 상품이 편성돼 있는, 아직 끝나지 않은 방송(SCHEDULED/LIVE)의 ID. 상품 수정·삭제 후 근거 문서를
+     * 맞출 대상이다({@link ChatProductDocumentSyncHook}).
+     */
+    public List<Long> findOpenLiveIds(Long productId) {
+        return liveProductRepository.findLiveIdsByProductIdAndLiveStatusIn(productId, OPEN_LIVE_STATUSES);
+    }
+
+    /** 상품 카드 한 장. 상품이 없으면 {@code null}. */
+    public ProductCard findCard(Long productId) {
+        return productQueryPort.findCards(List.of(productId)).get(productId);
+    }
+
+    private static SeedChatDocumentRequest toSeedRequest(ProductCard card) {
+        return new SeedChatDocumentRequest(
+                card.id(),
+                card.title(),
+                card.brandName(),
+                card.conditionGrade(),
+                card.material(),
+                card.measurements() == null || card.measurements().isEmpty() ? null : card.measurements(),
+                card.price(),
+                card.saleType(),
+                card.sizeLabel(),
+                card.color(),
+                card.defectSummary(),
+                card.description());
+    }
 }

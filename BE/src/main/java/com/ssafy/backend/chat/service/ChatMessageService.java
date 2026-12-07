@@ -92,7 +92,8 @@ public class ChatMessageService {
             ChatMessage message, Long userId, String content, LocalDateTime sentAt) {
         try {
             ModerateChatResponse moderation = aiClient.moderateChatMessage(
-                    message.getLive().getId(), message.getId(), userId, content, sentAt);
+                    message.getLive().getId(), message.getId(), userId, content, sentAt,
+                    message.getLive().getCurrentProductId());
             if (moderation.isBlocked()) {
                 message.block();
                 log.info("채팅 메시지 차단(messageId={}, reason={})", message.getId(), moderation.reason());

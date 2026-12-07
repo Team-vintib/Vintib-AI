@@ -135,12 +135,15 @@ public class AiClient {
     /**
      * {@code POST /chat/moderate} — 메시지 게시 전 동기 판정(욕설·스팸·반복질문). 채팅 발행
      * 경로에서 직접 부르므로 {@code ai.read-timeout}(현재 5s)이 채팅 지연 상한이 된다.
+     *
+     * @param currentProductId 방송에서 지금 소개 중인 상품. 없으면 {@code null}(CH007)
      */
     public ModerateChatResponse moderateChatMessage(
-            Long liveId, Long messageId, Long userId, String content, LocalDateTime sentAt) {
+            Long liveId, Long messageId, Long userId, String content, LocalDateTime sentAt,
+            Long currentProductId) {
         return aiRestClient.post()
                 .uri("/chat/moderate")
-                .body(new ModerateChatRequest(liveId, messageId, userId, content, sentAt))
+                .body(new ModerateChatRequest(liveId, messageId, userId, content, sentAt, currentProductId))
                 .retrieve()
                 .body(ModerateChatResponse.class);
     }
@@ -167,12 +170,24 @@ public class AiClient {
 
     /**
      * {@code POST /chat/lives/{liveId}/documents} — STT 없이 반복질문 근거 문서를 채운다
-     * (-571, CH024). 상품이 라이브에 편성될 때 호출한다.
+     * (-571, CH024). 상품이 라이브에 편성될 때와 편성된 상품을 고친 뒤 호출한다. AI는 (방송, 상품)으로
+     * 덮어쓴다(CH007).
      */
-    public void seedChatRagDocument(Long liveId, String content) {
+    public void seedChatRagDocument(Long liveId, SeedChatDocumentRequest request) {
         aiRestClient.post()
                 .uri("/chat/lives/{liveId}/documents", liveId)
-                .body(new SeedChatDocumentRequest(content))
+                .body(request)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    /**
+     * {@code DELETE /chat/lives/{liveId}/products/{productId}} — 편성 해제·삭제된 상품의 근거 문서를
+     * 지운다(CH007). 멱등이라 지울 게 없어도 성공한다.
+     */
+    public void deleteChatProduct(Long liveId, Long productId) {
+        aiRestClient.delete()
+                .uri("/chat/lives/{liveId}/products/{productId}", liveId, productId)
                 .retrieve()
                 .toBodilessEntity();
     }

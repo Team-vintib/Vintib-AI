@@ -60,4 +60,17 @@ public interface LiveProductRepository extends JpaRepository<LiveProduct, Long> 
               AND lp.live.status = com.ssafy.backend.live.entity.LiveStatus.LIVE
             """)
     List<Long> findRunningLiveIdsByProductId(@Param("productId") Long productId);
+
+    /**
+     * 이 상품이 편성된(제외되지 않은) 방송 중 주어진 상태인 것의 ID(CH007). 상품을 고치거나 지운 뒤
+     * 채팅 근거 문서를 맞출 방송을 찾는 데 쓴다.
+     */
+    @Query("""
+            SELECT lp.live.id FROM LiveProduct lp
+            WHERE lp.productId = :productId
+              AND lp.removedAt IS NULL
+              AND lp.live.status IN :statuses
+            """)
+    List<Long> findLiveIdsByProductIdAndLiveStatusIn(
+            @Param("productId") Long productId, @Param("statuses") Collection<LiveStatus> statuses);
 }
