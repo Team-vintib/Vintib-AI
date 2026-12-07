@@ -1,9 +1,9 @@
 # CH043 개인화 라이브 추천 (REC-001)
 
-> 상태: **AI 구현 완료 (2026-12-05)** — BE·FE 연동은 요청 문서로 넘겼다
+> 상태: **완료 (2026-12-05)** — AI 구현과 BE·FE 연동이 모두 병합됐다
 > 에픽 `[REC] 추천`(`S15P11A108-206`), 작업 `S15P11A108-615`. 미결정 4건은 제안대로 승인됐다(2026-12-05).
 > 선행: CH035(개인화 상품 추천), BE CH004(야간 배치·캐시·홈 조회). 둘 다 머지됐다.
-> 구현은 `AI/` 폴더에서 연 세션에서 한다. BE·FE 작업은 요청 문서로 넘긴다.
+> BE는 `docs/plans/BE/CH005-live-recommend.md`(`S15P11A108-617`), FE는 `docs/plans/FE/CH004-home-live-recommend.md`(`S15P11A108-618`)로 반영했다.
 
 ## 배경/목표
 
@@ -82,13 +82,17 @@ BE 서빙(홈)  ※ AI 호출 없음
 - 테스트: 점수 규칙(신호 상품 그 자체, 상위 3개 평균, 하한, 임베딩 없는 상품·라이브, 동점), 서비스·라우터(가짜 저장소).
 - 문서: `AI/docs/api-reference.md`.
 
-### 5. BE·FE 요청 문서
+### 5. BE·FE 연동
 
-- **BE**: `docs/requests/BE/050-live-recommendation.md`.
+요청 문서(BE 050, FE 046)로 넘겼고 두 파트가 모두 반영해 문서는 삭제했다(`S15P11A108-619`).
+
+- **BE** (`docs/plans/BE/CH005-live-recommend.md`)
   - 라이브 추천 갱신 잡: 대상은 진행 중 + 앞으로 7일 안의 예정 라이브, 대상 회원과 신호는 상품 추천과 같다.
-  - 캐시 테이블(회원·라이브·점수·순위·근거), 홈 조회 API(`GET /api/home/live-recommendations`), 폴백.
-  - 갱신 주기는 야간 배치 + 30분 주기다.
-- **FE**: `docs/requests/FE/046-home-live-recommendation.md`. 회원 홈에 추천 라이브 섹션과 근거 문구("찜한 「…」가 나오는 방송이에요" 등).
+  - 갱신 주기는 야간 배치(03:00) + 30분 주기다. 캐시 테이블은 `personalized_live_recommendation`이다.
+  - 홈 조회 API는 `GET /api/home/live-recommendations`로 확정됐다. 캐시가 모자라면 `FOLLOWING` → `LIVE_NOW` →
+    `UPCOMING` 순으로 채운다.
+  - 응답의 `reason.matchType`이 `EXACT`면 근거 상품 그 자체가 편성된 방송, `SIMILAR`면 비슷한 상품이 편성된 방송이다.
+- **FE** (`docs/plans/FE/CH004-home-live-recommend.md`): 회원 홈의 추천 라이브 섹션과 근거 문구.
 
 ## 범위 밖
 
@@ -105,6 +109,7 @@ BE 서빙(홈)  ※ AI 호출 없음
 - [x] `AI/docs/api-reference.md` 갱신
 - [x] BE 요청 문서 작성(갱신 잡, 캐시, 홈 조회 API, 폴백)
 - [x] FE 요청 문서 작성(회원 홈 추천 라이브 섹션)
+- [x] BE·FE 반영 확인 후 요청 문서 삭제
 - [x] `ruff check .` / `black --check .` / `pytest -q`
 
 ## 결정 (2026-12-05 승인)

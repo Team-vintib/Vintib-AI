@@ -214,12 +214,20 @@ def _ingest_chat_rag_result(job: Job, result: dict) -> None:
         return
 
     try:
+        # 근거 이탈 검사(CH042 1.5): 근거에 없는 숫자가 있으면 근거 원문으로 대신하고,
+        # 확인할 수 없으면 답하지 않는다.
+        checked = service.check_generated_answer(
+            result["answer"], result.get("sources", []), job.payload.get("docs", [])
+        )
+        if checked is None:
+            service.mark_chat_rag_ungrounded(ticket)
+            return
         answer = FaqAnswer(
             ticket=ticket,
             live_id=job.payload["live_id"],
             question=job.payload["question"],
             cluster_size=job.payload["cluster_size"],
-            answer=result["answer"],
+            answer=checked,
             grounded=True,
             grounding_score=result.get("grounding_score", 0.0),
             sources=[AnswerSource(**s) for s in result.get("sources", [])],

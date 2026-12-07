@@ -88,6 +88,8 @@ validation/REC/product-embedding-similarity-check/results/
 
 # GMS 키 만료 전 수집물(CH040) — 실등록 상품명과 웹 매물 URL이 들어 있어 커밋하지 않는다.
 data/gms_capture/
+# 채팅 에이전트 수집물(CH042) — 가상 질문·교사 답변·원본 응답이 들어 있어 커밋하지 않는다.
+data/chat_agent_capture/
 # 히스토그램 스윕 적합성 판정 풀(`run_histogram_sweep.py --pool-out`) 출력 위치. 재생성 가능한
 # 산출물이므로 이 폴더에 두면 커밋되지 않는다(예: --pool-out validation/PRICE/pricing-histogram-check/artifacts/pool_r0.jsonl).
 validation/PRICE/pricing-histogram-check/artifacts/

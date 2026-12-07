@@ -127,6 +127,50 @@ CHAT_RAG_JOB_TTL_SECONDS = 60.0
 CHAT_RAG_PENDING_TIMEOUT_SECONDS = 120.0
 
 
+# --- 채팅 에이전트 1층(CH042 1단계) ---------------------------------------------
+# 질문 1건에 상품 카드·정책 문서로 바로 답하는 층. 모델을 쓰지 않는다(`app/chat/agent.py`).
+# 끄면 1층이 항상 기권해 CH042 이전과 똑같이 동작한다.
+AGENT_TIER1_ENABLED = True
+# 방송 하나에서 1층이 1분에 낼 수 있는 답변 수. 넘으면 기권한다(답변이 채팅창을 덮지 않게).
+AGENT_MAX_ANSWERS_PER_MINUTE = 6
+# 같은 방송·상품·항목의 답을 다시 내기까지의 시간. 2층의 재답변 대기와 같은 값으로 둔다.
+AGENT_ANSWER_COOLDOWN_SECONDS = ANSWER_COOLDOWN_SECONDS
+# 1층이 카드로 읽는 seed 문서 개수 상한(방송 하나에 편성된 상품 수).
+AGENT_SEED_LIMIT = 50
+# seed 문서를 다시 읽기까지의 시간. seed가 들어오거나 방송이 끝나면 바로 비운다.
+AGENT_CARD_CACHE_SECONDS = 30.0
+# 경매 항목(현재 입찰가, 남은 시간, 입찰 단위)을 BE 현재 경매 조회로 답한다(CH042 2.5, 2.15).
+# 끄면 경매 항목은 기권한다.
+AGENT_AUCTION_ENABLED = True
+# BE 경매 조회 타임아웃. 넘으면 기권한다.
+AGENT_AUCTION_TIMEOUT_SECONDS = 0.3
+# 하자 질문에 등록된 하자 요약으로 답한다(CH042 2.4, 2.18.3). 하자 값은 판매자가 쓴 자유 문장 목록을 ", "로
+# 이은 것이다(BE 코드로 확인). 하자 평가 게이트(학습·조정 오답 0, 시험 2% 이하)를 넘어 켰다(2026-12-07).
+# 하자 값은 필드 seed로만 들어오므로 BE CH007 배포 전에는 답이 나가지 않는다.
+AGENT_DEFECT_ANSWER_ENABLED = True
+# 상품이 여러 개 편성된 방송에서 질문에 상품 이름이 있을 때만 답한다(CH042 2.10 상품 가리기 기준).
+# 켠 이유: 가짜 여러 상품 방송에서 소개 중이 아닌 상품의 질문에 소개 중인 상품 값으로 답한 비율이
+# 16.9%로 기준(2%)을 넘었다(2026-12-07, 계획 2.16). 끄면 소개 중인 상품(`current_product_id`)으로 답한다.
+AGENT_MULTI_PRODUCT_REQUIRE_NAME = True
+# 위 설정을 끈 뒤에 쓰는 절충(CH042 2.17): 소개 중인 상품이 바뀐 뒤 이 시간 동안만 이름이 있는 질문에만
+# 답하고, 그 뒤로는 소개 중인 상품으로 답한다. 위 설정이 켜져 있으면 쓰이지 않는다. 0이면 바로 답한다.
+# 실제 채팅 로그로 "다른 상품을 이름 없이 묻는 질문"의 비율과 전환 뒤 시간 분포를 잰 뒤 값을 정한다.
+AGENT_PRODUCT_SWITCH_GRACE_SECONDS = 60.0
+# 1층 판정 기록(CH042 2.18.1). 1층이 항목을 잡은 질문마다 소개 중 상품·전환 뒤 시간·결과를 RAG DB
+# `chat_agent_decision`에 남긴다. 위 두 설정을 정할 실제 채팅 자료를 모으려는 것이다. 판정 경로를 막지 않는다
+# (큐에 넣고 스레드가 쓴다, 큐가 차면 버린다). 끄면 아무것도 남기지 않는다.
+AGENT_DECISION_LOG_ENABLED = True
+# 판정 기록 보관 기간. 질문 문장이 들어 있어 기간을 정해 둔다(BE `chat_message`에 이미 있는 값).
+AGENT_DECISION_LOG_RETENTION_DAYS = 30
+# 쓰기 전에 모아 두는 기록 수 상한. 넘으면 버린다.
+AGENT_DECISION_LOG_QUEUE_SIZE = 1000
+
+# --- 2층 답변의 근거 이탈 검사(CH042 1단계) --------------------------------------
+# 워커가 만든 답에 근거 문서에 없는 숫자가 있으면 답을 버리고 근거 원문으로 대신한다
+# (`app/chat/grounding.py`). 끄면 워커 답을 그대로 쓴다.
+GROUNDING_CHECK_ENABLED = True
+
+
 def embedder_config(key: str | None = None) -> EmbedderConfig:
     """활성 임베더의 설정(모델 ID + 임계치)을 돌려준다."""
     resolved = key or ACTIVE_EMBEDDER
