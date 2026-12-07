@@ -229,3 +229,6 @@ def test_defect_questions_only_when_enabled():
     match = classify("하자 있나요?", defect=True)
     assert match is not None and match.slot == SLOT_CONDITION and match.asks_defect
     assert classify("하자 사진 보여주세요", defect=True) is None
+    # 사이즈·표기 말이 있으면 하자 질문으로 보지 않는다(2.18.3).
+    size_question = classify("표기 L사이즈 ㅂㅍ?", defect=True)
+    assert size_question is None or not size_question.asks_defect

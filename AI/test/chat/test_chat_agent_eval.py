@@ -128,3 +128,29 @@ def test_multi_product_lives_do_not_answer_with_another_products_value(products)
     report = agent_eval.format_multi_report("all", result)
     assert result.answered_other > 0, report  # 이름으로 다른 상품을 가리킨 질문에는 답한다
     assert result.wrong_product_rate <= MAX_WRONG_RATE, report
+
+
+# -- 하자(CH042 2.18.3) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("split", agent_eval.SPLITS)
+def test_defect_answers_stay_within_the_fixed_criteria(products, split):
+    # 학습·조정 묶음은 오답 0, 시험 묶음은 2% 이하일 때만 하자 답변을 켠다(2.18.3).
+    result = agent_eval.evaluate_defect(
+        agent_eval.load_questions(split=split), products, agent_eval.load_defect_labels()
+    )
+    assert result.answered > 0
+    if split == "test":
+        assert result.wrong_rate <= MAX_WRONG_RATE, agent_eval.format_defect_report(split, result)
+    else:
+        assert result.wrong == 0, agent_eval.format_defect_report(split, result)
+
+
+def test_defect_labels_cover_every_condition_question(products):
+    labels = agent_eval.load_defect_labels()
+    condition = {q["id"] for q in agent_eval.load_questions() if q["slot"] == "condition"}
+    assert condition <= set(labels)
+
+
+def test_defect_answers_are_enabled_only_because_the_gate_passes():
+    assert registry.AGENT_DEFECT_ANSWER_ENABLED is True
