@@ -6,6 +6,7 @@
     python -m app.chat.pipeline.evaluate --sets ABD --concurrency 8   # 판정 + 동시 8건 지연
     python -m app.chat.pipeline.evaluate --classifier rule_based      # 운영 구성 대신 규칙 기반
     python -m app.chat.pipeline.evaluate --no-report    # 콘솔만
+    python -m app.chat.pipeline.evaluate --sets E --no-report   # 채팅 에이전트 1층(CH042)만
 
 분류기는 기본으로 운영 구성(`registry.ACTIVE_CLASSIFIER`, 모델이면 사전과 묶은 하이브리드)을
 쓴다. 모델 백엔드는 처음 실행할 때 HuggingFace에서 모델을 내려받는다(과금 없음).
@@ -21,9 +22,12 @@
 from __future__ import annotations
 
 import argparse
+import json
+import time
 from pathlib import Path
 
-from app.chat import registry
+from app.chat import agent, agent_eval, registry
+from app.chat.agent_card import parse_seed
 from app.chat.classifier import build_classifier
 from app.chat.eval_dataset import (
     build_set_a,
@@ -32,6 +36,7 @@ from app.chat.eval_dataset import (
     build_set_d,
     label_distribution,
 )
+from app.chat.eval_dataset import NORMAL as _NORMAL
 from app.chat.evaluation import (
     FaqEval,
     ModerationEval,
@@ -252,6 +257,59 @@ def run(
             f"환각 {len(faq_result.hallucinated_cases)}건"
         )
 
+    if "E" in sets:
+        lines += _agent_lines()
+
+    return lines
+
+
+def _agent_lines() -> list[str]:
+    """채팅 에이전트 1층(CH042)을 0단계 평가셋과 질문이 아닌 말로 잰다."""
+    products = agent_eval.load_products()
+    lines = ["### 채팅 에이전트 1층 (CH042) — Set E", ""]
+    lines += [
+        "| 묶음 | 질문 | 답변 | 오답률 | 답하면 안 되는 질문에 답함 | 응답률(항목 평균) |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for split in agent_eval.SPLITS:
+        result = agent_eval.evaluate(agent_eval.load_questions(split=split), products)
+        print("[evaluate] " + agent_eval.format_report(f"Set E {split}", result))
+        lines.append(
+            f"| {split} | {result.total} | {result.answered} | "
+            f"{result.wrong}/{result.answered} ({_fmt_pct(result.wrong_rate)}) | "
+            f"{result.should_not_answered}/{result.should_not_total} "
+            f"({_fmt_pct(result.should_not_rate)}) | {_fmt_pct(result.mean_response_rate)} |"
+        )
+    lines.append("")
+
+    # 분포 밖: 질문이 아닌 정상 발화에 답이 나가면 안 된다.
+    card = parse_seed(0, next(iter(products.values()))["seed_sentence"])
+    mock = json.loads((agent_eval.QUESTIONS_FILE.parent / "mock_comments.json").read_text("utf-8"))
+    outside = {
+        "mock_comments 전체": [row["content"] for row in mock],
+        "Set A 정상": [c.comment for c in build_set_a() if c.expected == _NORMAL],
+        "Set B 정상": [c.comment for c in build_set_b() if c.expected == _NORMAL],
+        "Set D 정상": [c.comment for c in build_set_d() if c.expected == _NORMAL],
+    }
+    lines += ["| 질문이 아닌 말 | 문장 | 답이 나간 수 |", "| --- | --- | --- |"]
+    for name, texts in outside.items():
+        answered = agent_eval.evaluate_out_of_domain(texts, card)
+        print(f"[evaluate]   분포 밖 {name}: {len(answered)}/{len(texts)}건에 답함")
+        lines.append(f"| {name} | {len(texts)} | {len(answered)} |")
+    lines.append("")
+
+    # 판정 경로에 더해지는 시간: 항목 규칙 + 카드 조회 + 틀 문장(단건).
+    texts = [q["text"] for q in agent_eval.load_questions()]
+    cards = [card]
+    elapsed = []
+    for text in texts:
+        started = time.perf_counter()
+        agent.decide(text, cards)
+        elapsed.append((time.perf_counter() - started) * 1000)
+    elapsed.sort()
+    p95 = elapsed[int(len(elapsed) * 0.95) - 1]
+    print(f"[evaluate]   1층 단건 지연 p95 {p95:.3f}ms (문장 {len(texts)}개)")
+    lines += [f"- 1층 단건 지연 p95 {p95:.3f}ms (문장 {len(texts)}개, 모델 없음)", ""]
     return lines
 
 
@@ -290,7 +348,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--sets",
         default="ABCD",
-        help="평가할 세트 조합. A=호환셋 B=확장셋 C=반복질문셋 D=실측 사례셋 (기본 ABCD)",
+        help="평가할 세트 조합. A=호환셋 B=확장셋 C=반복질문셋 D=실측 사례셋 "
+        "E=채팅 에이전트 1층 (기본 ABCD)",
     )
     parser.add_argument(
         "--classifier",
@@ -310,9 +369,9 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
-    sets = tuple(ch for ch in args.sets.upper() if ch in "ABCD")
+    sets = tuple(ch for ch in args.sets.upper() if ch in "ABCDE")
     if not sets:
-        raise SystemExit("--sets 에 A/B/C/D 중 하나 이상을 지정하세요")
+        raise SystemExit("--sets 에 A/B/C/D/E 중 하나 이상을 지정하세요")
 
     lines = run(sets, classifier_key=args.classifier, concurrency=args.concurrency)
 

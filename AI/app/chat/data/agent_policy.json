@@ -1,0 +1,19 @@
+{
+  "_comment": "채팅 에이전트 1층이 그대로 읽어 주는 거래 정책 문장. 문서·코드로 확인된 것만 넣는다. 항목이 없거나 answer가 null이면 1층은 답하지 않는다. 설계: docs/plans/AI/CH042-chat-agent.md 1.9",
+  "payment": {
+    "answer": "결제는 포인트로 합니다. 포인트는 토스 결제로 충전할 수 있습니다.",
+    "verified_by": "BE TossPaymentsClient, PointService, docs/plans/BE/SY035-toss-payments-charge.md"
+  },
+  "refund": {
+    "answer": "환불은 구매 내역에서 요청할 수 있고, 검토 뒤 승인되면 포인트로 돌려받습니다. 요청 사유는 설명과 다른 상품, 알리지 않은 하자, 미발송, 중복 결제, 시스템 오류이며 단순 변심은 없습니다. 구매 확정 뒤에는 요청할 수 없습니다.",
+    "verified_by": "BE RefundReason, RefundService, docs/plans/BE/SY037-refund.md"
+  },
+  "shipping": {
+    "answer": null,
+    "verified_by": "배송비·배송 기간·택배사는 문서와 코드에서 확인하지 못했다"
+  },
+  "bid_method": {
+    "answer": null,
+    "verified_by": "입찰 단위는 경매마다 다르다(bid_unit). 2단계 경매 상태 조회 대상"
+  }
+}
