@@ -27,7 +27,6 @@ import time
 from pathlib import Path
 
 from app.chat import agent, agent_eval, registry
-from app.chat.agent_card import parse_seed
 from app.chat.classifier import build_classifier
 from app.chat.eval_dataset import (
     build_set_a,
@@ -282,8 +281,39 @@ def _agent_lines() -> list[str]:
         )
     lines.append("")
 
+    # 2단계: 경매 항목(가짜 경매 상태)과 가짜 여러 상품 방송(설계 2.8, 2.10).
+    lines += ["| 묶음 | 경매 상태 | 경매 답 | 오답률 | 응답률 |", "| --- | --- | --- | --- | --- |"]
+    for split in agent_eval.SPLITS:
+        for status in ("READY", "RUNNING"):
+            auction = agent_eval.evaluate_auction(
+                agent_eval.load_questions(split=split), products, status
+            )
+            print("[evaluate] " + agent_eval.format_auction_report(f"Set E {split}", auction))
+            lines.append(
+                f"| {split} | {status} | {auction.answered} | "
+                f"{auction.wrong}/{auction.answered} ({_fmt_pct(auction.wrong_rate)}) | "
+                f"{auction.correct}/{auction.answerable} ({_fmt_pct(auction.response_rate)}) |"
+            )
+    lines.append("")
+    lines += [
+        "| 여러 상품 방송 | 다른 상품 질문 | 카드 답 | 다른 상품 값으로 답함 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for require_name in (False, True):
+        multi = agent_eval.evaluate_multi_product(
+            agent_eval.load_questions(), products, require_name=require_name
+        )
+        name = "이름이 있을 때만" if require_name else "소개 중인 상품으로"
+        print("[evaluate] " + agent_eval.format_multi_report(f"Set E {name}", multi))
+        lines.append(
+            f"| {name} | {multi.other_questions} | {multi.answered_other} | "
+            f"{multi.wrong_product} ({_fmt_pct(multi.wrong_product_rate)}) |"
+        )
+    lines.append("")
+
     # 분포 밖: 질문이 아닌 정상 발화에 답이 나가면 안 된다.
-    card = parse_seed(0, next(iter(products.values()))["seed_sentence"])
+    pid, product = next(iter(products.items()))
+    card = agent_eval.product_card(pid, product)
     mock = json.loads((agent_eval.QUESTIONS_FILE.parent / "mock_comments.json").read_text("utf-8"))
     outside = {
         "mock_comments 전체": [row["content"] for row in mock],

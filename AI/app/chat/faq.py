@@ -106,16 +106,21 @@ class Cluster:
     canonical: str  # 클러스터를 처음 연 질문 문장
     vector: np.ndarray
     size: int = 1
+    product_id: int | None = None  # 질문이 들어올 때 소개 중이던 상품(CH042 2.7)
 
 
 @dataclass
 class QuestionClusterer:
-    """`live_id` 단위로만 누적한다 — 방송이 다르면 같은 질문이어도 별개 클러스터다."""
+    """`live_id` 단위로만 누적한다 — 방송이 다르면 같은 질문이어도 별개 클러스터다.
+
+    소개 중인 상품(`product_id`)을 알면 상품마다 따로 묶는다(CH042 2.7). 상품 A 때의 "사이즈 뭐예요"와
+    상품 B 때의 같은 질문이 한 묶음이 되면, B의 질문이 A에 대한 답의 재답변 대기에 걸린다.
+    """
 
     similarity_threshold: float
     _clusters: dict[int, list[Cluster]] = field(default_factory=dict)
 
-    def add(self, live_id: int, question: str) -> Cluster:
+    def add(self, live_id: int, question: str, *, product_id: int | None = None) -> Cluster:
         """질문을 클러스터에 넣고(없으면 신규 생성) 갱신된 클러스터를 돌려준다."""
         vector = embed(question)
         buckets = self._clusters.setdefault(live_id, [])
@@ -123,6 +128,8 @@ class QuestionClusterer:
         best: Cluster | None = None
         best_score = 0.0
         for cluster in buckets:
+            if cluster.product_id != product_id:
+                continue
             score = cosine(cluster.vector, vector)
             if score > best_score:
                 best, best_score = cluster, score
@@ -132,10 +139,11 @@ class QuestionClusterer:
             return best
 
         cluster = Cluster(
-            ticket=_make_ticket(live_id, question),
+            ticket=_make_ticket(live_id, question, product_id),
             live_id=live_id,
             canonical=question,
             vector=vector,
+            product_id=product_id,
         )
         buckets.append(cluster)
         return cluster
@@ -148,10 +156,12 @@ class QuestionClusterer:
         self._clusters.pop(live_id, None)
 
 
-def _make_ticket(live_id: int, question: str) -> str:
-    """방송 + 질문 내용으로 결정되는 안정적인 티켓 id."""
+def _make_ticket(live_id: int, question: str, product_id: int | None = None) -> str:
+    """방송 + (있으면 상품) + 질문 내용으로 결정되는 안정적인 티켓 id."""
     digest = hashlib.sha256(normalize(question).encode("utf-8")).hexdigest()[:6]
-    return f"a_{live_id}_{digest}"
+    if product_id is None:
+        return f"a_{live_id}_{digest}"
+    return f"a_{live_id}_p{product_id}_{digest}"
 
 
 # --- B-3: 근거 검색 (RAG 비워둔 자리) --------------------------------------

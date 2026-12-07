@@ -28,10 +28,12 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "BeAuction",
     "BeBrand",
     "BeProduct",
     "BeProductPage",
     "fetch_brands",
+    "fetch_current_auction",
     "fetch_product",
     "fetch_products_page",
 ]
@@ -190,5 +192,48 @@ def fetch_brands(*, timeout: float = 5.0) -> list[BeBrand] | None:
             )
             for row in data
         ]
+    except Exception:  # noqa: BLE001 — 응답 형태가 계약과 어긋나도 None으로 흡수
+        return None
+
+
+@dataclass(frozen=True)
+class BeAuction:
+    """`GET /api/lives/{liveId}/auctions/current` 응답 중 채팅 답변(CH042 2.5)에 쓰는 필드."""
+
+    auction_id: int
+    product_id: int
+    status: str  # READY | RUNNING | SUCCESS | FAILED | CANCELED
+    start_price: int
+    bid_unit: int
+
+
+def fetch_current_auction(live_id: int, *, timeout: float = 0.3) -> BeAuction | None:
+    """방송의 진행 중(없으면 준비 중) 경매 1회 조회. 경매가 없거나 실패하면 `None`.
+
+    BE에서 인증 없이 열린 경로다(`SecurityConfig` `permitAll`). 경매가 없거나 끝났으면 BE가
+    `data: null`을 준다. 채팅 답변 경로에서 부르므로 타임아웃을 짧게 둔다(설계 2.15, 300ms).
+    """
+    import httpx
+
+    try:
+        response = httpx.get(
+            f"{settings.be_base_url}/api/lives/{live_id}/auctions/current", timeout=timeout
+        )
+    except Exception:  # noqa: BLE001 — 네트워크 오류 전부, 호출부는 None만 본다
+        return None
+    if response.status_code != 200:
+        return None
+
+    try:
+        body = response.json()["data"]
+        if body is None:
+            return None
+        return BeAuction(
+            auction_id=int(body["auctionId"]),
+            product_id=int(body["productId"]),
+            status=str(body["status"]),
+            start_price=int(body["startPrice"]),
+            bid_unit=int(body["bidUnit"]),
+        )
     except Exception:  # noqa: BLE001 — 응답 형태가 계약과 어긋나도 None으로 흡수
         return None

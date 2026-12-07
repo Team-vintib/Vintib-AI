@@ -181,7 +181,17 @@ def test_policy_question_does_not_read_seeds():
         raise AssertionError("정책 질문은 seed 문서를 읽지 않는다")
 
     tier1 = Tier1Agent(load, cooldown_seconds=300.0, max_per_minute=6)
+    assert _ask(tier1, "결제 어떻게 해요?")[0] is Outcome.answered
+
+
+def test_refund_question_reads_seeds_for_seller_conditions():
+    # 환불은 상품 설명의 판매자 조건을 먼저 본다(설계 2.6). 문장 seed에는 설명이 없어 그대로 답한다.
+    read = []
+    tier1 = Tier1Agent(
+        lambda live_id: read.append(live_id) or [], cooldown_seconds=300.0, max_per_minute=6
+    )
     assert _ask(tier1, "환불 돼요?")[0] is Outcome.answered
+    assert read == [12]
 
 
 def test_non_card_documents_are_ignored():

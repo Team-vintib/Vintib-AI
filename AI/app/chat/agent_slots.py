@@ -12,12 +12,15 @@
 - 1층 항목이 둘 이상 잡힌다.
 - 항목은 맞지만 카드 값으로 답할 수 없는 세부다(하자 위치, 촉감, 핏, 재는 방법, 흥정, 할부 등).
 
-1층이 답하는 항목은 여섯 개다: 실측치수, 소재, 상태등급, 즉시구매가, 결제, 환불. 사이즈 표기·색상·
-브랜드·정품은 seed 문장에 필드가 없어 1층이 답하지 않는다(2단계에서 BE 필드가 오면 더한다).
+1층이 답하는 항목은 1단계 여섯 개(실측치수, 소재, 상태등급, 즉시구매가, 결제, 환불)에 2단계 둘(사이즈 표기,
+색상)을 더한 여덟 개다. 하자 질문은 상태등급 항목의 세부(`asks_defect`)로 잡되, 설정으로 켰을 때만 잡는다
+(`classify(defect=...)`, 기본 꺼짐). 경매 항목(현재 입찰가, 남은 시간, 입찰 단위)은 BE 경매 조회가 있어야
+답하므로 따로 둔다(`AUCTION_SLOTS`). 브랜드·정품은 답하지 않는다.
 
-규칙은 0단계 평가셋의 학습·조정 묶음만 보고 만들었다. 시험 묶음 수치는 계획 문서에 있다.
+규칙은 0단계 평가셋의 학습·조정 묶음만 보고 만들었다. 시험 묶음 수치는 계획 문서에 있다. 사이즈 표기·색상·
+입찰 단위의 정답 라벨은 규칙을 쓰기 전에 사람이 붙였다(`data/agent_eval_manual_labels.json`).
 
-설계: docs/plans/AI/CH042-chat-agent.md (1.2, 1.4, 1.10 "세부 일치")
+설계: docs/plans/AI/CH042-chat-agent.md (1.2, 1.4, 1.10 "세부 일치", 2.4, 2.5, 2.15)
 """
 
 from __future__ import annotations
@@ -32,6 +35,11 @@ SLOT_CONDITION = "condition"
 SLOT_BUY_NOW_PRICE = "buy_now_price"
 SLOT_PAYMENT = "payment"
 SLOT_REFUND = "refund"
+SLOT_SIZE_LABEL = "size_label"
+SLOT_COLOR = "color"
+SLOT_CURRENT_BID = "current_bid"
+SLOT_TIME_LEFT = "time_left"
+SLOT_BID_UNIT = "bid_method"  # 평가셋의 입찰 방법 항목 가운데 입찰 단위를 묻는 질문만 잡는다
 
 TIER1_SLOTS = (
     SLOT_MEASUREMENT,
@@ -40,9 +48,23 @@ TIER1_SLOTS = (
     SLOT_BUY_NOW_PRICE,
     SLOT_PAYMENT,
     SLOT_REFUND,
+    SLOT_SIZE_LABEL,
+    SLOT_COLOR,
 )
-# 상품 카드가 있어야 답하는 항목(나머지는 정책 문서로 답한다).
-CARD_SLOTS = frozenset({SLOT_MEASUREMENT, SLOT_MATERIAL, SLOT_CONDITION, SLOT_BUY_NOW_PRICE})
+# 상품 카드가 있어야 답하는 항목(정책 항목은 정책 문서로 답한다).
+CARD_SLOTS = frozenset(
+    {
+        SLOT_MEASUREMENT,
+        SLOT_MATERIAL,
+        SLOT_CONDITION,
+        SLOT_BUY_NOW_PRICE,
+        SLOT_SIZE_LABEL,
+        SLOT_COLOR,
+    }
+)
+POLICY_SLOTS = frozenset({SLOT_PAYMENT, SLOT_REFUND})
+# BE 경매 조회로 답하는 항목.
+AUCTION_SLOTS = frozenset({SLOT_CURRENT_BID, SLOT_TIME_LEFT, SLOT_BID_UNIT})
 
 
 @dataclass(frozen=True)
@@ -54,12 +76,14 @@ class SlotMatch:
     있는가. 경매 상품에서는 이 말이 있을 때만 "경매로 진행" 안내를 낸다.
     `asks_composition`: 소재 질문이 비율·혼용을 묻는가("면 100 맞죠", "스판 섞였나요"). 카드 소재에
     비율이 없으면("Cotton") 그 값으로는 답이 되지 않는다.
+    `asks_defect`: 상태 질문이 등급이 아니라 하자·오염을 묻는가. 등록된 하자 요약으로만 답한다.
     """
 
     slot: str
     parts: tuple[str, ...] = ()
     explicit_buy_now: bool = False
     asks_composition: bool = False
+    asks_defect: bool = False
 
 
 _SPACE = re.compile(r"\s+")
@@ -83,7 +107,7 @@ _MENTION = _rx(
     r"(?:다|라|이라|냐)[고구거]?(?:하셨|하셧|하신|했|햇|한거|한건|함|그랬|그랫|써있|써잇|적혀|되어있|돼있)"
 )
 # 값을 묻는 말이 아니라 보여 달라는 요청이다.
-_REQUEST = _rx(r"사진|보여|착샷|인증|찍어|비춰|비쳐")
+_REQUEST = _rx(r"사진|보여|착샷|인증|찍어|비춰|비쳐|ㅂㄹ주|ㅂㅇ주")
 _PERSON = _rx(r"진행자|판매자|셀러|방장|호스트|모델분|모델님|언니|오빠|쥔장|주인장|사장님")
 _OTHER_PRODUCT = _rx(
     r"다른|딴(?:것|거|색|바지|옷)|재입고|입고|예정|판매중|"
@@ -185,11 +209,55 @@ _AUCTION = _rx(
 )
 _TIME = _rx(r"시간|언제|몇분|몇시")
 
+# -- 사이즈 표기 ----------------------------------------------------------------
+_SIZE = _rx(r"사이즈|싸이즈|ㅆㅇㅈ|ㅅㅇㅈ|ㅆ즈|size|표기|라벨|택에|텍에|택사|탭사")
+# 표기 값이 아니라 몸에 맞는지, 다른 표기로 환산하면 어떤지를 묻는 말. 숫자는 호칭 환산(95, 250, 28인치)이다.
+_SIZE_CONVERT = _rx(
+    r"\d|키가|키는|키큰|키작|체중|체형|머리|발볼|체감|실사이즈|실제|정사이즈|국내|해외|기준|크기|길이|둘레|"
+    r"크[나냐니게]|큼|작[나냐니게을은]|커[요여]|여유|넉넉|정핏|맞게"
+)
+# "사이즈 안 맞으면 환불 되나요"처럼 사이즈 낱말이 조건으로만 들어간 교환·환불 질문.
+_SIZE_CONDITION = _rx(r"안맞|안마|맞으면|마즈면|교환|변경|벼경|환불|환블|반품|반픔|뱐품|ㅋㅎ")
+# 정품·라벨·구성품을 묻는 말. 라벨·탭·택 낱말이 사이즈·색상 낱말과 겹친다("케어라벨", "오렌지탭").
+_AUTHENTICITY = _rx(
+    r"정품|정푸|가품|짝퉁|케어|부착|달려|수입|사입|브랜드|ㅂㄹㄷ|탭(?:제품|정품|인가)|보증|ㅂㅈㅅ|구성품|보내"
+)
+# 다른 사이즈·색상 재고를 묻는 말("L도 있나요", "블랙 말고 화이트는요").
+_OTHER_STOCK = _rx(
+    r"말고|말구|따로|재고|없[나음어니]|업[나음]|도[ㄱ-ㅎ]*(?:있|잇|ㅇㅅ|ㄱㄴ|가능|나오|나와)"
+)
+
+# -- 색상 -----------------------------------------------------------------------
+_COLOR_GENERIC = _rx(r"색|컬러|칼라|ㅋㄹ|color")
+_COLOR = _rx(
+    r"색|컬러|칼라|color|블랙|검정|검은|까만|화이트|흰|하양|그레이|회색|레드|빨강|빨간|ㅃ강|오렌지|주황|"
+    r"핑크|분홍|옐로|노랑|노란|브라운|갈색|그린|초록|올리브|카키|블루|파랑|파란|네이비|남색|퍼플|보라|"
+    r"베이지|아이보리|믹스|챠콜|차콜"
+)
+# 초성으로 쓴 색 이름("ㅂㄹ" 블랙, "ㅂㅈ" 베이지). "별로", "보증서"와 겹치므로 색·컬러 낱말이 함께 있을 때만 본다.
+_COLOR_CODE = _rx(r"ㅂㄹ|ㄴㅇㅂ|ㅂㅈ|ㄱㄹ")
+# 등록 값 한 단어로는 답이 안 되는 말: 톤·실물 색감 비교, 부위 색.
+_COLOR_TONE = _rx(
+    r"톤|진청|연청|중청|흑청|딥|밝|어둡|진한|진하|연한|연하|완전|퓨어|정확|실물|화면|색감|느낌|빛|가깝|가까|"
+    r"계열|도는|아니면|섞|다양|어때|어떤|어떰|패턴"
+)
+_COLOR_PART = _rx(
+    r"안감|겉감|끈|로고|단추|지퍼|자수|프린팅|글씨|스티치|부분|부위|스우시|삼선|밑창|솔|줄|라인|무늬"
+)
+
+# -- 경매 -----------------------------------------------------------------------
+_BID_NOW = _rx(
+    r"현재가|입찰가|힙찰가|입찰가|ㅇㅊ가|ㅎㅈ가|ㅂㄷ|최고가|얼마까지|올라[갔갓왔왓옴온]|들어왔|들어옴|나왔|나왓"
+)
+_TIME_LEFT = _rx(r"남은|남았|남앗|남음|남아|ㄴㅁ|몇분|몆분|몇시|몆시|마감|종료|끝나")
+_BID_UNIT_WORD = _rx(r"단위|단이|호가|[원만천]씩|얼마씩|얼머씩")
+_BID_HOW = _rx(r"참여|방법")
+
 # -- 결제·환불 ------------------------------------------------------------------
 _PAYMENT = _rx(r"결제|결재|결쩨|카드|ㅋㄷ|계좌|이체|무통장|입금|페이|현금")
 _INSTALLMENT = _rx(r"할부|무이자")
 _REFUND = _rx(
-    r"환불|반품|ㅋㅎㅂ|"
+    r"환불|환블|반품|반픔|뱐품|ㅋㅎㅂ|"
     r"(?:ㅂㅍ|ㅎㅂ)(?:ㄱㄴ|가능|됨|되나|불가|ㅂㄱ)|(?:변심|맞으면|마즈면)(?:ㅂㅍ|ㅎㅂ|ㅋㅎ)"
 )
 
@@ -261,6 +329,70 @@ def _condition(raw: str, squashed: str) -> SlotMatch | None:
     return SlotMatch(SLOT_CONDITION)
 
 
+def _defect(squashed: str) -> SlotMatch | None:
+    if not _DEFECT.search(squashed):
+        return None
+    if _MEASURE_HOW.search(squashed) or _FIT.search(squashed):
+        return None
+    return SlotMatch(SLOT_CONDITION, asks_defect=True)
+
+
+def _size_label(squashed: str) -> SlotMatch | None:
+    if not _SIZE.search(squashed):
+        return None
+    if (
+        _spec_blocked(squashed)
+        or _SIZE_CONVERT.search(squashed)
+        or _SIZE_CONDITION.search(squashed)
+        or _AUTHENTICITY.search(squashed)
+        or _OTHER_STOCK.search(squashed)
+        or _MEASURE_HOW.search(squashed)
+    ):
+        return None
+    return SlotMatch(SLOT_SIZE_LABEL)
+
+
+def _color(squashed: str) -> SlotMatch | None:
+    named = _COLOR.search(squashed) or (
+        _COLOR_CODE.search(squashed) and _COLOR_GENERIC.search(squashed)
+    )
+    if not named:
+        return None
+    if (
+        _DEFECT.search(squashed)
+        or _COLOR_TONE.search(squashed)
+        or _COLOR_PART.search(squashed)
+        or _OTHER_STOCK.search(squashed)
+        or _AUTHENTICITY.search(squashed)
+        or _TACTILE.search(squashed)
+        or _GRADE_WORD.search(squashed)
+        or _PRICE.search(squashed)
+        or _NEGOTIATION.search(squashed)
+        or re.search(r"새제품|새상품|미시착|미착용|급", squashed)
+    ):
+        return None
+    return SlotMatch(SLOT_COLOR)
+
+
+def _auction(squashed: str) -> SlotMatch | None:
+    """경매 항목. 남은 시간 → 입찰 단위 → 현재 입찰가 순으로 하나만 잡는다."""
+    if _NEGOTIATION.search(squashed) and not _BID_UNIT_WORD.search(squashed):
+        return None
+    if _DEFECT.search(squashed):  # "마감 부분 보풀" — 바느질 마감이다
+        return None
+    if _TIME_LEFT.search(squashed) and (
+        _TIME.search(squashed) or re.search(r"경매|마감|종료|남", squashed)
+    ):
+        return SlotMatch(SLOT_TIME_LEFT)
+    if _BID_UNIT_WORD.search(squashed) and re.search(r"입찰|경매|ㅇㅊ|ㅂㄷ|올려|올리", squashed):
+        if _BID_HOW.search(squashed):
+            return None
+        return SlotMatch(SLOT_BID_UNIT)
+    if _BID_NOW.search(squashed) and re.search(r"얼마|얼만|몇|어디", squashed):
+        return SlotMatch(SLOT_CURRENT_BID)
+    return None
+
+
 def _price(squashed: str) -> SlotMatch | None:
     if not _PRICE.search(squashed):
         return None
@@ -289,8 +421,11 @@ def _refund(squashed: str) -> SlotMatch | None:
     return SlotMatch(SLOT_REFUND)
 
 
-def classify(text: str) -> SlotMatch | None:
-    """문장이 1층 항목 하나를 묻는 질문이면 그 항목, 아니면 `None`(기권)."""
+def classify(text: str, *, defect: bool = False) -> SlotMatch | None:
+    """문장이 1층 항목 하나를 묻는 질문이면 그 항목, 아니면 `None`(기권).
+
+    `defect`: 하자 질문을 상태 항목으로 잡는다(설정으로 켤 때만, 설계 2.4). 끄면 1단계와 같다.
+    """
     raw = normalize_text(text)
     squashed = _squash(raw)
     if not squashed or not _QUESTION.search(squashed):
@@ -312,6 +447,10 @@ def classify(text: str) -> SlotMatch | None:
             _price(squashed),
             _payment(squashed),
             _refund(squashed),
+            _size_label(squashed),
+            _color(squashed),
+            _auction(squashed),
+            _defect(squashed) if defect else None,
         )
         if match is not None
     ]

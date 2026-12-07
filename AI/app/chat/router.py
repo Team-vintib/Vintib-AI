@@ -51,8 +51,21 @@ def seed_document(
     request: SeedDocumentRequest,
     service: ChatModerationService = Depends(get_chat_service),
 ) -> None:
-    """STT 없이 반복질문 근거 문서를 채운다(-571, CH024) — BE가 상품 편성 시점에 호출한다."""
-    service.seed_document(live_id, request.content)
+    """STT 없이 반복질문 근거 문서를 채운다(-571, CH024) — BE가 상품 편성 시점에 호출한다.
+
+    필드 seed(`product_id` 있음)와 문장 seed(`content`만) 둘 다 받는다(CH042 2.15).
+    """
+    service.seed_document(live_id, request)
+
+
+@router.delete("/lives/{live_id}/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_product(
+    live_id: int,
+    product_id: int,
+    service: ChatModerationService = Depends(get_chat_service),
+) -> None:
+    """편성 해제된 상품의 근거 문서와 카드를 지운다(CH042 2.2). 없어도 204다."""
+    service.remove_product(live_id, product_id)
 
 
 @router.delete("/lives/{live_id}/documents", status_code=status.HTTP_204_NO_CONTENT)

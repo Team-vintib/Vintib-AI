@@ -143,7 +143,13 @@ def test_build_writes_labels_without_teacher_text(tmp_path):
     products = [json.loads(line) for line in (out_dir / builder.PRODUCTS_FILE).open()]
     rows = {row["id"]: row for row in map(json.loads, (out_dir / builder.QUESTIONS_FILE).open())}
     assert products == [
-        {"product_id": 1, "split": "train", "sale_type": "DIRECT_SALE", "seed_sentence": SEED}
+        {
+            "product_id": 1,
+            "split": "train",
+            "sale_type": "DIRECT_SALE",
+            "seed_sentence": SEED,
+            "fields": {"product_id": 1, "title": "티셔츠", "sale_type": "DIRECT_SALE"},
+        }
     ]
     assert rows["q:1:1"]["tier1"] is True and rows["q:1:1"]["teacher_numbers"] == ["100"]
     assert rows["q:1:2"]["ambiguous"] is True  # A는 buy_now_price, C는 current_bid
@@ -159,3 +165,21 @@ def test_build_writes_labels_without_teacher_text(tmp_path):
         "mutated": 1,
         "detected": 1,
     }
+
+
+def test_stage2_labels():
+    labels = {"size_color": {"q:1:1": True, "q:1:2": True}, "bid_unit": {"q:1:5": True}}
+    card = {**CARD, "size_label": "M", "color": None, "description": "교환 불가"}
+    # 사이즈·색상은 사람 라벨이 참이고 카드에 값이 있을 때만 참이다(교사 라벨은 쓰지 않는다).
+    assert builder.stage2_tier1("q:1:1", "size_label", False, card, labels) is True
+    assert builder.stage2_tier1("q:1:2", "color", True, card, labels) is False  # 색상 값 없음
+    assert builder.stage2_tier1("q:1:3", "size_label", True, card, labels) is False
+    # 설명에 판매자 조건이 있으면 환불은 1층 정답이 아니다.
+    assert builder.stage2_tier1("q:1:4", "refund", True, card, labels) is False
+    assert builder.stage2_tier1("q:1:4", "payment", True, card, labels) is True
+
+    auction = {**CARD, "sale_type": "AUCTION"}
+    assert builder.auction_label("q:1:5", "bid_method", auction, labels) == "unit"
+    assert builder.auction_label("q:1:6", "bid_method", auction, labels) is None
+    assert builder.auction_label("q:1:7", "current_bid", auction, labels) == "dynamic"
+    assert builder.auction_label("q:1:7", "current_bid", CARD, labels) is None  # 정찰제
