@@ -82,7 +82,7 @@ class ChatStompControllerTest {
     void setUp() {
         stompClient = new WebSocketStompClient(new StandardWebSocketClient());
         stompClient.setMessageConverter(new JacksonJsonMessageConverter());
-        given(aiClient.moderateChatMessage(any(), any(), any(), any(), any()))
+        given(aiClient.moderateChatMessage(any(), any(), any(), any(), any(), any()))
                 .willReturn(new ModerateChatResponse("NORMAL", "PASS", "clean"));
 
         host = saveMember("호스트");
@@ -241,7 +241,7 @@ class ChatStompControllerTest {
         // 실측(프로덕션)에서 발견된 문제: 차단된 메시지는 브로드캐스트가 안 오니 발신자의
         // 낙관적 렌더 말풍선이 "진짜 메시지로 치환" 신호를 영영 못 받아 발신자 화면에만
         // 유령처럼 남았다(-571 후속). 발신자 전용 알림으로 그 말풍선을 지울 수 있어야 한다.
-        given(aiClient.moderateChatMessage(any(), any(), any(), any(), any()))
+        given(aiClient.moderateChatMessage(any(), any(), any(), any(), any(), any()))
                 .willReturn(new ModerateChatResponse("ABUSIVE", "BLOCK", "abuse:병신"));
 
         StompSession sender = connect(viewerToken);
@@ -264,7 +264,7 @@ class ChatStompControllerTest {
     @SuppressWarnings("unchecked")
     void AI가_음소거를_권고하면_남은_시간과_함께_알림이_간다() throws Exception {
         // 반복 위반으로 방송 내 임시 음소거된 경우(CH025) — 단순 차단과 달리 잔여 시간이 함께 온다.
-        given(aiClient.moderateChatMessage(any(), any(), any(), any(), any()))
+        given(aiClient.moderateChatMessage(any(), any(), any(), any(), any(), any()))
                 .willReturn(new ModerateChatResponse("TIMED_OUT", "BLOCK", "user_timed_out", 15.0));
 
         StompSession sender = connect(viewerToken);

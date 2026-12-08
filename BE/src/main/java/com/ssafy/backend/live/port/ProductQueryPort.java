@@ -82,6 +82,10 @@ public interface ProductQueryPort {
      * @param measurements   실측 치수(cm). 항목이 상품마다 달라 키-값으로 받는다. 없으면 {@code null}
      * @param defectSummary  하자 요약. 등록된 하자 항목을 순서대로 이어 붙인 문자열. 없으면 {@code null}
      *                       — FE는 목록 형태가 아니라 한 줄 요약을 요청했다(003 §3.5)
+     * @param sizeLabel      사이즈 표기(예: {@code L}, {@code 32}). 없으면 {@code null}. 채팅 근거 문서용(CH007)
+     * @param color          색상 id(FE 소문자 id). 없으면 {@code null}. 채팅 근거 문서용(CH007)
+     * @param description    판매자가 쓴 상품 설명. 없으면 {@code null}. 채팅 근거 문서용(CH007) —
+     *                       시청 화면 카드 응답({@code LiveProductResponse})에는 싣지 않는다
      */
     record ProductCard(
             Long id,
@@ -94,7 +98,10 @@ public interface ProductQueryPort {
             String thumbnailUrl,
             String material,
             Map<String, Integer> measurements,
-            String defectSummary) {
+            String defectSummary,
+            String sizeLabel,
+            String color,
+            String description) {
     }
 
     /** 카테고리 표시용 최소 정보. */

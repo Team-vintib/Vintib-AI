@@ -59,7 +59,10 @@ public class ProductQueryAdapter implements ProductQueryPort {
                         thumbnailByProductId.get(product.getId()),
                         product.getMaterial(),
                         product.getMeasurements(),
-                        defectSummary(product))));
+                        defectSummary(product),
+                        product.getSizeLabel(),
+                        product.getColor(),
+                        product.getDescription())));
     }
 
     /**

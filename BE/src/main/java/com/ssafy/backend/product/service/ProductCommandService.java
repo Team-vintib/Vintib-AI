@@ -133,6 +133,8 @@ public class ProductCommandService {
             product.updatePrice(request.price());
         }
 
+        // 편성된 방송의 채팅 근거 문서 갱신은 커밋 후 라이브 쪽 리스너가 한다(CH007).
+        eventPublisher.publishEvent(new ProductUpdatedEvent(product.getId()));
         return ProductResponse.from(product);
     }
 
