@@ -272,6 +272,25 @@ SAM3 미지원 카테고리(원피스·신발·가방·액세서리)도 등록 �
   (의류 미검출 시 `None` → 원본으로 탐지, 기존 동작 동일).
 - 1-A 평가 스크립트는 BE 공개 API(`GET /api/categories`, `GET /api/products`, `GET /api/products/{id}`)로
   정답 카테고리·색상과 대표 사진을 받는다. 채택 판정은 미결정 1의 제안 기준으로 출력하되 "확정 아님"으로 표기한다.
+- 2-A(2026-12-08): 계획대로 넣었고, 계획에 적혀 있지 않던 부분을 아래처럼 정했다.
+  - 조회 경로(`GET /ai/jobs/{id}`)의 회수 결과는 늘 `queued`가 아니라 회수 규칙을 따른다. 유효시간이
+    지난 job은 `failed`(`expired`), 재시도 한도를 넘은 job은 `failed`(`lease_expired`)를 돌려준다.
+  - 결과 키에 job 종류가 없어서, 조회 경로는 `processing`일 때만 모든 기능의 `inflight`를 HGET으로
+    찾는다(기능 수만큼). 항목이 없는 `processing`(배포 전에 꺼내 간 job, 큐를 거치지 않는 가격 책정
+    job)은 그대로 돌려준다.
+  - poll은 꺼낸 job의 결과가 이미 `success`인지를 **만료 검사보다 먼저** 본다. 순서가 반대면 늦게
+    받은 성공 결과를 `expired`로 덮어쓴다.
+  - 실패 보고 "항목 없음"에서 결과 키까지 없는 경우(1시간 TTL 만료)도 무시한다. 계획은
+    `queued`·`success`·`failed`만 적었다. 또 "항목 있고 일치"인데 그 사이 회수돼 `HDEL`이 0이면
+    회수 쪽이 이미 다시 넣었으므로 무시한다. 무시한 보고에도 응답은 지금처럼 `{"ok": true}`다
+    (워커 코드는 그대로다).
+  - poll은 HSET으로 임대를 **먼저** 쓰고 `processing`을 쓴다. 그래서 `processing`이 보일 때는
+    항상 회수할 본문이 있다. 임대 시계는 테스트를 위해 `router._now_epoch()`(epoch 초)로 뺐다.
+  - 테스트: `test_gateway_job_expiry.py`의 가짜 Redis(`_QueueRedis`)와 `released` 픽스처를
+    `test/gateway/conftest.py`로 옮기고 해시 명령과 `lpush`를 더했다. 두 테스트 파일이 같이 쓴다.
+    그 파일의 실패 보고 테스트 2개는 job을 poll로 먼저 꺼내 가게 바꿨다. 항목도 없고 `processing`도
+    아닌 job의 실패 보고는 이제 무시되기 때문이다.
+  - `infra-architecture.md`는 §6과 함께 §3.3의 Redis 키 표에도 `inflight:{feature}`를 더했다.
 
 ### 1-A 측정 결과 (사용자 실행 대기)
 
@@ -286,7 +305,7 @@ python crop_effect_eval.py --base-url https://<BE 주소> --limit 60
 
 - [x] Jira 작업 생성(에픽 `S15P11A108-211`): 627(설계·요청), 628(2-A), 629(2-B), 630(2-C), 631(2-D)
 - [x] 요청 문서 BE 052, FE 047 작성
-- [ ] 2-A 게이트웨이 임대·회수(`app/gateway/registry.py`, 실패 보고 가리기 포함) + `test_gateway_job_lease.py`, `infra-architecture.md` §6 갱신
+- [x] 2-A 게이트웨이 임대·회수(`app/gateway/registry.py`, 실패 보고 가리기 포함) + `test_gateway_job_lease.py`, `infra-architecture.md` §6 갱신
 - [ ] 2-B `InspectionRequest.mode`, 워커 `embedding_only` 경로, 결과 벡터 제거, 백필 스크립트 `crop_garment()` 전환 + 테스트, 계약 테스트·`api-reference.md` 갱신
 - [ ] 2-C finding `penalty`·결과 `scoring` + 테스트, 스키마·계약 테스트·`api-reference.md` 갱신
 - [ ] 2-D `AI/validation/QUALITY/feedback-acceptance/`(SQL, 집계 스크립트, 집계 단위 테스트, README)
