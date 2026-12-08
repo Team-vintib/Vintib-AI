@@ -12,6 +12,7 @@ from fastapi import APIRouter, Body, File, Header, HTTPException, Query, UploadF
 
 from app.chat import rag_store
 from app.core.config import settings
+from app.gateway.registry import PROCESSING_LEASE_SECONDS
 from app.gateway.schemas import FeatureType, Job, JobResult, new_job
 from app.quality import attention_map_store
 from app.recommend.personalize import embedding_store
@@ -32,6 +33,10 @@ r = redis.Redis(
 
 QUEUE_PREFIX = "queue:"
 RESULT_PREFIX = "result:"
+# 워커에 넘긴 job의 본문과 임대 만료 시각. 해시 `inflight:{feature}`의 필드는 job_id, 값은
+# `{"job": <Job>, "lease_until": <epoch 초>}`다. 워커가 결과 없이 죽어도 여기서 job을 되살린다
+# (CH036 2-A).
+INFLIGHT_PREFIX = "inflight:"
 DEAD_LETTER_KEY = "dead_letter"
 RESULT_TTL_SECONDS = 3600
 POLL_TIMEOUT_SECONDS = 5
@@ -55,6 +60,11 @@ def _check_worker_key(x_api_key: str | None):
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _now_epoch() -> float:
+    """임대 시각 기준. 테스트가 시계를 돌리려고 함수로 뺐다."""
+    return time.time()
 
 
 def store_job_result(
@@ -270,7 +280,14 @@ def get_job_status(job_id: str):
     raw = r.get(f"{RESULT_PREFIX}{job_id}")
     if raw is None:
         raise HTTPException(status_code=404, detail="job not found or expired")
-    return json.loads(raw)
+    body = json.loads(raw)
+    # 워커가 전부 꺼져 있으면 poll 쪽 회수가 돌지 않는다. 조회하는 자리에서도 회수해서
+    # BE 폴링이 죽은 워커의 `processing`을 계속 보지 않게 한다.
+    if body.get("status") == "processing" and _reclaim_job_if_lease_expired(job_id):
+        raw = r.get(f"{RESULT_PREFIX}{job_id}")
+        if raw is not None:
+            body = json.loads(raw)
+    return body
 
 
 @router.get("/workers/status")
@@ -312,6 +329,9 @@ def poll_job(
     # 키가 만료돼, 한가한 워커가 죽은 것처럼 보인다.
     r.set(f"{WORKER_SEEN_PREFIX}{feature}", _now_iso(), ex=WORKER_SEEN_TTL_SECONDS)
 
+    # 임대가 지난 job을 먼저 큐 앞으로 되돌린다 — 이번 BLPOP에서 바로 꺼내 갈 수 있다.
+    _reclaim_expired_leases(feature)
+
     # 만료된 job은 넘기지 않고 실패로 기록한 뒤 다음 job을 꺼낸다. 전체 대기 시간은 원래의
     # BLPOP 한 번과 같게 맞춘다(만료 job이 쌓여 있어도 폴링이 길어지지 않게).
     deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
@@ -326,12 +346,89 @@ def poll_job(
         _, raw_job = item
         job = json.loads(raw_job)
         parsed = Job.model_validate(job)
+        # 회수 뒤 늦게 온 성공 보고로 이미 끝난 job의 사본이다. 만료 검사보다 먼저 봐야
+        # 성공 결과를 `expired`로 덮어쓰지 않는다.
+        if _current_status(parsed.job_id) == "success":
+            print(
+                f"[gateway] 이미 성공한 job의 사본을 건너뜀(type={feature}, job_id={parsed.job_id})"
+            )
+            continue
         if parsed.is_expired():
             _expire_job(parsed)
             continue
 
+        # 임대를 먼저 쓴다 — `processing`이 보이는 순간에는 항상 회수할 본문이 있다.
+        lease_until = _now_epoch() + PROCESSING_LEASE_SECONDS[feature]
+        r.hset(
+            f"{INFLIGHT_PREFIX}{feature}",
+            parsed.job_id,
+            json.dumps({"job": job, "lease_until": lease_until}, ensure_ascii=False),
+        )
         store_job_result(job["job_id"], "processing")
         return {"job": job}
+
+
+def _current_status(job_id: str) -> str | None:
+    raw = r.get(f"{RESULT_PREFIX}{job_id}")
+    return json.loads(raw).get("status") if raw is not None else None
+
+
+def _parse_inflight(raw: str) -> tuple[Job, float]:
+    entry = json.loads(raw)
+    return Job.model_validate(entry["job"]), float(entry["lease_until"])
+
+
+def _reclaim_expired_leases(feature: str) -> None:
+    """그 기능의 `inflight`에서 임대가 지난 job을 모두 회수한다."""
+    now = _now_epoch()
+    for job_id, raw in r.hgetall(f"{INFLIGHT_PREFIX}{feature}").items():
+        job, lease_until = _parse_inflight(raw)
+        if lease_until <= now:
+            _reclaim(feature, job_id, job)
+
+
+def _reclaim_job_if_lease_expired(job_id: str) -> bool:
+    """job 하나의 임대가 지났으면 회수한다. 회수했으면 True.
+
+    결과 키에는 job 종류가 없어서 모든 기능의 `inflight`를 찾아본다(`processing`일 때만 부르고,
+    기능 수만큼의 HGET이다). 항목이 없으면(배포 전에 꺼내 간 job, 큐를 거치지 않는 가격 책정
+    job) 손대지 않는다.
+    """
+    for feature in get_args(FeatureType):
+        raw = r.hget(f"{INFLIGHT_PREFIX}{feature}", job_id)
+        if raw is None:
+            continue
+        job, lease_until = _parse_inflight(raw)
+        if lease_until > _now_epoch():
+            return False
+        return _reclaim(feature, job_id, job)
+    return False
+
+
+def _reclaim(feature: str, job_id: str, job: Job) -> bool:
+    """임대가 지난 job을 되살린다. 회수했으면 True.
+
+    `HDEL`이 1을 돌려준 호출만 회수한다 — poll·조회·결과 제출이 스레드풀에서 동시에 돌아도
+    같은 job을 두 번 큐에 넣지 않는다(게이트웨이는 단일 프로세스라 이걸로 충분하다).
+    """
+    if r.hdel(f"{INFLIGHT_PREFIX}{feature}", job_id) != 1:
+        return False
+    if job.is_expired():
+        _expire_job(job)
+        return True
+
+    job.retry_count += 1
+    if job.retry_count > MAX_RETRY:
+        print(f"[gateway] 임대 만료가 재시도 한도를 넘음(type={feature}, job_id={job_id})")
+        r.rpush(DEAD_LETTER_KEY, job.model_dump_json())
+        store_job_result(job_id, "failed", error="lease_expired")
+        _release_abandoned_job(job)
+    else:
+        print(f"[gateway] 임대가 지난 job을 회수함(type={feature}, job_id={job_id})")
+        # 큐 앞에 넣는다 — 이미 한 번 차례가 왔던 job이라 뒤에 줄 세우지 않는다.
+        r.lpush(f"{QUEUE_PREFIX}{feature}", job.model_dump_json())
+        store_job_result(job_id, "queued")
+    return True
 
 
 def _expire_job(job: Job) -> None:
@@ -351,8 +448,12 @@ def submit_result(
     x_api_key: str | None = Header(default=None),
 ):
     _check_worker_key(x_api_key)
+    inflight_key = f"{INFLIGHT_PREFIX}{job.type}"
 
     if status == "success":
+        # 이미 회수된 job의 결과가 늦게 와도 받는다(결과 덮어쓰기·임베딩 upsert라 멱등).
+        # 큐에 다시 들어간 사본은 poll이 꺼낼 때 건너뛴다.
+        r.hdel(inflight_key, job.job_id)
         store_job_result(job.job_id, "success", result=result, worker_id=worker_id)
         if job.type == "stt" and result is not None:
             _ingest_stt_result(result)
@@ -361,6 +462,9 @@ def submit_result(
         elif job.type == "quality_check" and result is not None:
             _ingest_quality_embedding_result(result)
             _ingest_quality_attention_maps(result)
+        return {"ok": True}
+
+    if not _accept_failure_report(job, inflight_key):
         return {"ok": True}
 
     job.retry_count += 1
@@ -374,6 +478,35 @@ def submit_result(
         store_job_result(job.job_id, "queued", worker_id=worker_id)
 
     return {"ok": True}
+
+
+def _accept_failure_report(job: Job, inflight_key: str) -> bool:
+    """실패 보고를 처리할지 가린다. 회수된 job의 보고가 늦게 오면 같은 job이 큐에 두 벌 생긴다.
+
+    - 임대 항목이 있고 `retry_count`가 같다 → 지금 처리 중인 그 사본이다. 항목을 지우고 처리한다.
+    - 항목이 있는데 `retry_count`가 다르다 → 회수 뒤 다른 워커가 처리 중이다. 무시한다.
+    - 항목이 없다 → `processing`이면 배포 전에 꺼내 간 job이라 처리하고, 그 외(이미 회수돼
+      `queued`, 끝난 `success`·`failed`, 결과 키 만료)는 무시한다.
+    """
+    raw = r.hget(inflight_key, job.job_id)
+    if raw is not None:
+        current, _ = _parse_inflight(raw)
+        if current.retry_count != job.retry_count:
+            print(
+                f"[gateway] 회수된 사본의 실패 보고를 무시함(job_id={job.job_id}, "
+                f"보고 retry_count={job.retry_count}, 처리 중 retry_count={current.retry_count})"
+            )
+            return False
+        # 그 사이 회수됐으면 회수 쪽이 이미 다시 넣었다.
+        return r.hdel(inflight_key, job.job_id) == 1
+
+    status = _current_status(job.job_id)
+    if status != "processing":
+        print(
+            f"[gateway] 처리 중이 아닌 job의 실패 보고를 무시함(job_id={job.job_id}, 상태={status})"
+        )
+        return False
+    return True
 
 
 @router.post("/workers/upload-image")
