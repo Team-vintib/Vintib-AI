@@ -1,65 +1,15 @@
 """게이트웨이 job 유효시간(CH037 1-B) — 만료 job 건너뛰기와 기능별 뒷정리.
 
-실 Redis는 없다. 큐(BLPOP)까지 흉내 내는 가짜를 이 파일에 둔다(conftest의 `FakeRedis`는
-rpush 기록만 한다).
+실 Redis는 없다. 큐(BLPOP)까지 흉내 내는 가짜는 `test/gateway/conftest.py`의 `redis_queue`다.
 """
 
 import json
 from datetime import UTC, datetime, timedelta
 
-import pytest
-
-from app.core.config import settings
 from app.gateway import router as gateway_router
 from app.gateway.schemas import Job, new_job
 
-_KEY = "test-worker-key"
-
-
-class _QueueRedis:
-    def __init__(self) -> None:
-        self.lists: dict[str, list[str]] = {}
-        self.stored: dict[str, str] = {}
-
-    def rpush(self, key: str, value: str) -> int:
-        self.lists.setdefault(key, []).append(value)
-        return len(self.lists[key])
-
-    def blpop(self, keys, timeout=0):
-        for key in keys:
-            if self.lists.get(key):
-                return key, self.lists[key].pop(0)
-        return None
-
-    def set(self, key: str, value: str, ex: int | None = None) -> bool:
-        self.stored[key] = value
-        return True
-
-    def get(self, key: str) -> str | None:
-        return self.stored.get(key)
-
-
-@pytest.fixture
-def redis_queue(monkeypatch):
-    fake = _QueueRedis()
-    monkeypatch.setattr(gateway_router, "r", fake)
-    monkeypatch.setattr(settings, "worker_api_key", _KEY)
-    return fake
-
-
-@pytest.fixture
-def released(monkeypatch):
-    """`chat_rag` 대기 해제 호출을 기록한다(실제 채팅 서비스 싱글턴은 만들지 않는다)."""
-    from app.chat import service as chat_service_module
-
-    tickets: list[str] = []
-
-    class _Service:
-        def release_pending(self, ticket: str) -> None:
-            tickets.append(ticket)
-
-    monkeypatch.setattr(chat_service_module, "get_chat_service", lambda: _Service())
-    return tickets
+_KEY = "test-worker-key"  # conftest의 WORKER_KEY
 
 
 def _expired_chat_job(ticket: str = "a_12_abc") -> Job:
@@ -68,7 +18,7 @@ def _expired_chat_job(ticket: str = "a_12_abc") -> Job:
     return job
 
 
-def _status(fake: _QueueRedis, job_id: str) -> dict:
+def _status(fake, job_id: str) -> dict:
     return json.loads(fake.stored[f"result:{job_id}"])
 
 
@@ -140,9 +90,17 @@ def test_expired_non_chat_job_is_failed_without_release(redis_queue, released):
 # --- 실패 처리 -------------------------------------------------------------------
 
 
+def _hand_out(fake, job: Job) -> Job:
+    """job을 큐에 넣고 워커처럼 꺼내 간다 — 실패 보고는 처리 중인 job에 대해서만 받는다(CH036 2-A)."""
+    fake.rpush(f"queue:{job.type}", job.model_dump_json())
+    body = gateway_router.poll_job(feature=job.type, x_api_key=_KEY)
+    return Job.model_validate(body["job"])
+
+
 def test_final_failure_of_chat_job_releases_pending(redis_queue, released):
     job = new_job("chat_rag", {"ticket": "a_12_abc", "live_id": 12}, ttl_seconds=60)
     job.retry_count = gateway_router.MAX_RETRY
+    job = _hand_out(redis_queue, job)
 
     gateway_router.submit_result(job, "failed", error="boom", x_api_key=_KEY)
 
@@ -151,7 +109,9 @@ def test_final_failure_of_chat_job_releases_pending(redis_queue, released):
 
 
 def test_retry_keeps_expiry_and_does_not_release(redis_queue, released):
-    job = new_job("chat_rag", {"ticket": "a_12_abc", "live_id": 12}, ttl_seconds=60)
+    job = _hand_out(
+        redis_queue, new_job("chat_rag", {"ticket": "a_12_abc", "live_id": 12}, ttl_seconds=60)
+    )
 
     gateway_router.submit_result(job, "failed", error="boom", x_api_key=_KEY)
 
