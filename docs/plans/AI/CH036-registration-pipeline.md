@@ -325,6 +325,28 @@ SAM3 미지원 카테고리(원피스·신발·가방·액세서리)도 등록 �
     (`GradeThreshold`·`ScoringPolicy` 신규)이다.
   - 계약 테스트: 모델 쌍 목록은 그대로이고, `penalty`가 양쪽에서 선택 필드인지와 워커 `scoring_policy()`가
     게이트웨이 `ScoringPolicy`를 통과하는지를 더했다.
+- 2-D(2026-12-09): 품질검수 수용률(AI 단독)만 넣었다. 분류 수용률은 BE 052·FE 047 2번이 반영된 뒤다.
+  계획에 없던 부분을 아래처럼 정했다.
+  - 위치는 `AI/validation/QUAL/feedback-acceptance/`다. 계획의 `QUALITY`는 실제 폴더 이름(`QUAL`)과 달라
+    바로잡았다. 파일은 `export.sql`·`aggregate.py`·`README.md`이고, 단위 테스트는
+    `AI/test/quality/test_quality_feedback_acceptance.py`다(하이픈 폴더라 파일 경로로 불러온다). 출력
+    `artifacts/`는 `AI/.gitignore`에 넣었다.
+  - **분모는 제외 기록이 있는 상품의 탐지만이다.** `excluded_quality_finding_keys`가 배열(빈 배열 = 모두
+    인정)이면 기록 있음, NULL이면 시드·제출 전이라 "인정"과 "안 봄"을 구분할 수 없어 뺀다. FE가 수정
+    (PATCH) 때 늘 배열을 보낸다는 것(`productApi.ts`)에 기댄다 — BE 확인 필요로 적었다.
+  - 대상은 `deleted_at IS NULL`, `quality_inspection_status = 'COMPLETED'`, `findings`가 배열인 결과다.
+    `embedding_only` 결과는 혹시 저장돼도 뺀다. 컬럼 셋은 `BE/docs/db/schema.sql`에 아직 없어 엔티티를
+    따랐다(BE 확인 필요).
+  - 상품 순번은 `row_number() OVER (ORDER BY random())`이라 실행마다 바뀌고 id 순서와 무관하다. finding
+    key는 SQL 안에서 제외 여부를 맞추는 데만 쓰고 내보내지 않는다. 하자 0건 상품도 빈 한 줄로 남겨 상품
+    수에 넣는다.
+  - 결과에 없는 key를 가리키는 제외 기록(재검수로 결과가 바뀐 경우)은 수용률에 넣지 않고 경고로 센다.
+  - 표본 기준은 상수다: 제외 기록 있는 상품 20개, 그 탐지 50건 미만이면 수용률을 내지 않고 이유를
+    출력한다. 표의 한 칸은 탐지 10건 미만이면 '표본 부족'. 근거 있는 값이 아니라 시드 규모(60건 안팎)에서
+    0·1이 쉽게 나오는 칸을 거르는 최소치다.
+  - 신뢰도 구간 경계는 0.40·0.55·0.70·0.85다. 0.40은 워커 `confident_threshold`(DETECTED/SUSPECTED
+    경계)이고 나머지는 보기용이다. 표는 유형 × 상태 × 심각도 외에 전체·유형·상태·심각도 각각도 낸다
+    (표본이 작아 3원 교차표 칸이 대부분 비기 때문이다).
 
 ### 1-A 측정 결과 (사용자 실행 대기)
 
@@ -342,7 +364,7 @@ python crop_effect_eval.py --base-url https://<BE 주소> --limit 60
 - [x] 2-A 게이트웨이 임대·회수(`app/gateway/registry.py`, 실패 보고 가리기 포함) + `test_gateway_job_lease.py`, `infra-architecture.md` §6 갱신
 - [x] 2-B `InspectionRequest.mode`, 워커 `embedding_only` 경로, 결과 벡터 제거, 백필 스크립트 `crop_garment()` 전환 + 테스트, 계약 테스트·`api-reference.md` 갱신
 - [x] 2-C finding `penalty`·결과 `scoring` + 테스트, 스키마·계약 테스트·`api-reference.md` 갱신
-- [ ] 2-D `AI/validation/QUALITY/feedback-acceptance/`(SQL, 집계 스크립트, 집계 단위 테스트, README)
+- [x] 2-D `AI/validation/QUAL/feedback-acceptance/`(SQL, 집계 스크립트, 집계 단위 테스트, README) — 품질검수 수용률만. 분류 수용률은 052·047 2번 반영 뒤
 - [ ] 2-D 사용자 로컬 실행 → 결과를 이 문서에 기록
 - [ ] `ruff check .` / `black --check .` / `pytest -q`
 
