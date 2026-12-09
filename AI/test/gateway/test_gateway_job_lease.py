@@ -314,3 +314,49 @@ def test_failure_without_inflight_on_finished_job_is_ignored(redis_queue, clock,
     assert _queue(redis_queue, "tryon") == []
     assert "dead_letter" not in redis_queue.lists
     assert _status(redis_queue, job.job_id)["status"] == status
+
+
+# --- 깨진 임대 항목 -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["not json", json.dumps({"job": {"job_id": "x"}}), json.dumps({"lease_until": 1})],
+    ids=["json", "job-invalid", "job-missing"],
+)
+def test_poll_drops_unreadable_inflight_entry(redis_queue, clock, raw):
+    """깨진 항목 하나 때문에 그 기능의 poll이 매번 500이 되면 안 된다."""
+    lost = _hand_out(redis_queue, new_job("tryon", {"n": "lost"}))
+    redis_queue.hset("inflight:tryon", "broken", raw)
+    clock.pass_lease("tryon")
+
+    handed = _poll("tryon")
+
+    assert redis_queue.hget("inflight:tryon", "broken") is None
+    # 나머지 항목은 그대로 회수한다.
+    assert (handed.job_id, handed.retry_count) == (lost.job_id, 1)
+
+
+def test_status_lookup_drops_unreadable_inflight_entry(redis_queue, clock):
+    job = _hand_out(redis_queue, new_job("quality_check", {}))
+    redis_queue.hset("inflight:quality_check", job.job_id, "not json")
+    clock.pass_lease("quality_check")
+
+    body = gateway_router.get_job_status(job.job_id)
+
+    # 본문을 읽을 수 없어 회수하지 못한다 — processing으로 두고 항목만 지운다.
+    assert body["status"] == "processing"
+    assert _inflight(redis_queue, "quality_check", job.job_id) is None
+    assert _queue(redis_queue, "quality_check") == []
+
+
+def test_failure_with_unreadable_inflight_entry_is_processed(redis_queue, clock):
+    """깨진 항목은 "항목 없음"으로 본다 — 본문을 잃었으니 이 보고가 유일한 재시도 경로다."""
+    job = _hand_out(redis_queue, new_job("tryon", {}))
+    redis_queue.hset("inflight:tryon", job.job_id, "not json")
+
+    _fail(job)
+
+    assert _inflight(redis_queue, "tryon", job.job_id) is None
+    (requeued,) = _queue(redis_queue, "tryon")
+    assert (requeued.job_id, requeued.retry_count) == (job.job_id, 1)
