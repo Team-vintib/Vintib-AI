@@ -316,6 +316,15 @@ SAM3 미지원 카테고리(원피스·신발·가방·액세서리)도 등록 �
     쓴다. 옷을 못 찾은 상품은 지금처럼 건너뛴다 — 원본 폴백은 등록 시점의 `embedding_only`만 한다.
     시드의 신발·가방 상품에도 원본 임베딩을 채울지는 미결정 6(추천 평가)과 같이 정한다.
   - 계약 테스트: 2-B는 워커 계약 사본(`contracts.py`)을 바꾸지 않아 계약 테스트는 그대로다.
+- 2-C(2026-12-09): 계획대로 넣었고, 계획에 없던 부분을 아래처럼 정했다.
+  - 감점 채우기는 `scoring.with_penalties()`, 점수 규칙은 `scoring.scoring_policy()`다. 워커가 설명을
+    붙인 뒤 `with_penalties`를 부른다. 하한 0을 `scoring.MIN_SCORE`로 뺐고 `score_findings`도 그것을 쓴다.
+  - `grade_thresholds`의 마지막 `C`는 registry에 없다(`grade_for`의 기본값). `min_score`를 하한
+    (`MIN_SCORE`)으로 붙인다. 값은 float(`100.0`, `90.0` …)로 나간다.
+  - 게이트웨이 스키마는 `Finding.penalty: float | None`, `InspectionResult.scoring: ScoringPolicy | None`
+    (`GradeThreshold`·`ScoringPolicy` 신규)이다.
+  - 계약 테스트: 모델 쌍 목록은 그대로이고, `penalty`가 양쪽에서 선택 필드인지와 워커 `scoring_policy()`가
+    게이트웨이 `ScoringPolicy`를 통과하는지를 더했다.
 
 ### 1-A 측정 결과 (사용자 실행 대기)
 
@@ -332,7 +341,7 @@ python crop_effect_eval.py --base-url https://<BE 주소> --limit 60
 - [x] 요청 문서 BE 052, FE 047 작성
 - [x] 2-A 게이트웨이 임대·회수(`app/gateway/registry.py`, 실패 보고 가리기 포함) + `test_gateway_job_lease.py`, `infra-architecture.md` §6 갱신
 - [x] 2-B `InspectionRequest.mode`, 워커 `embedding_only` 경로, 결과 벡터 제거, 백필 스크립트 `crop_garment()` 전환 + 테스트, 계약 테스트·`api-reference.md` 갱신
-- [ ] 2-C finding `penalty`·결과 `scoring` + 테스트, 스키마·계약 테스트·`api-reference.md` 갱신
+- [x] 2-C finding `penalty`·결과 `scoring` + 테스트, 스키마·계약 테스트·`api-reference.md` 갱신
 - [ ] 2-D `AI/validation/QUALITY/feedback-acceptance/`(SQL, 집계 스크립트, 집계 단위 테스트, README)
 - [ ] 2-D 사용자 로컬 실행 → 결과를 이 문서에 기록
 - [ ] `ruff check .` / `black --check .` / `pytest -q`

@@ -1,7 +1,8 @@
 """`worker/quality_check_worker_example.py` 검증.
 
 - `_embed_first_garment()`: 유사 상품 추천용 임베딩을 검수 결과에 실을지 말지 결정하는 순수 로직.
-- `run_inference()`: 임베딩 전용 모드(CH036 2-B, 스텁 세그멘터).
+- `run_inference()`: 임베딩 전용 모드(CH036 2-B, 스텁 세그멘터)와 검수 결과의 감점·점수 규칙
+  (CH036 2-C, 목업 세그멘터로 전 경로).
 
 실제 임베딩 계산(`sam3.garment_embedding.embed_garment`)은 torch가 필요해 여기서
 monkeypatch로 대체한다. `AI/test/conftest.py`가 `worker/`를 sys.path에 넣어 둬서
@@ -12,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 import quality_check_worker_example as worker_module
+from sam3 import registry
+from sam3.scoring import MAX_SCORE, MIN_SCORE, scoring_policy
 from sam3.segmenter import ImageFetchFailed, MockSegmenter
 
 
@@ -68,7 +71,7 @@ def test_unexpected_error_is_swallowed(monkeypatch):
     assert out is None
 
 
-# --- run_inference: 임베딩 전용 모드(CH036 2-B) -----------------------------------------
+# --- run_inference: 임베딩 전용 모드(CH036 2-B)·감점과 점수 규칙(CH036 2-C) ---------------
 
 
 class _StubSegmenter:
@@ -195,6 +198,35 @@ def _full(product_id: int) -> dict:
         "image_urls": ["https://x/front.jpg", "https://x/back.jpg"],
         "category": "TOP_KNIT",
     }
+
+
+def test_full_result_carries_penalties_and_scoring(worker):
+    """목업 세그멘터로 검수 전 경로를 돌려 Σpenalty 재계산이 condition_score와 같은지 본다."""
+    worker._segmenter = MockSegmenter()
+    seen_findings = 0
+    for product_id in range(1, 30):
+        result = worker.run_inference(_full(product_id))
+
+        assert result["scoring"] == scoring_policy()
+        penalties = [f["penalty"] for f in result["findings"]]
+        assert all(isinstance(p, float) and p == round(p, 4) for p in penalties)
+        recomputed = round(max(MIN_SCORE, MAX_SCORE - sum(penalties)), 1)
+        assert recomputed == result["condition_score"]
+        seen_findings += len(penalties)
+        # 목업은 크롭이 없어 임베딩·출처를 싣지 않는다.
+        assert "embedding_source" not in result
+    assert seen_findings > 0  # 하자가 있는 상품을 실제로 거쳤다
+
+
+def test_full_result_scoring_thresholds_come_from_registry(worker):
+    worker._segmenter = MockSegmenter()
+
+    thresholds = worker.run_inference(_full(1))["scoring"]["grade_thresholds"]
+
+    assert [(t["min_score"], t["grade"]) for t in thresholds[:-1]] == [
+        (score, grade.value) for score, grade in registry.GRADE_THRESHOLDS
+    ]
+    assert thresholds[-1] == {"grade": "C", "min_score": MIN_SCORE}
 
 
 def test_full_result_marks_crop_embedding_source(worker, monkeypatch):

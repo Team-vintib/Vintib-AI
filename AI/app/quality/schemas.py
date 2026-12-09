@@ -238,6 +238,14 @@ class Finding(BaseModel):
             "개별 생성 실패)에는 None"
         ),
     )
+    penalty: float | None = Field(
+        default=None,
+        description=(
+            "이 항목의 감점(소수 넷째 자리, CH036 2-C). condition_score = max(floor, base − Σpenalty)를"
+            " 소수 첫째 자리로 반올림한 값이다 — FE가 하자를 제외했을 때 이 합으로 점수를 다시"
+            " 계산한다. 옛 워커 결과는 None"
+        ),
+    )
 
 
 class SectionScore(BaseModel):
@@ -283,6 +291,26 @@ class AnnotatedImage(BaseModel):
     url: str
 
 
+class GradeThreshold(BaseModel):
+    """등급 하한 1개. 위에서부터 처음 `score >= min_score`를 만족하는 등급을 쓴다."""
+
+    grade: ConditionGrade
+    min_score: float
+
+
+class ScoringPolicy(BaseModel):
+    """점수 계산 규칙(CH036 2-C). 값은 워커 `worker/models/sam3/registry.py`가 단일 출처다.
+
+    FE는 이 값으로 점수·등급을 다시 계산하고 상수를 따로 갖지 않는다.
+    """
+
+    base: float = Field(description="하자가 없을 때 점수")
+    floor: float = Field(description="점수 하한")
+    grade_thresholds: list[GradeThreshold] = Field(
+        description="높은 등급부터. 마지막 항목의 min_score는 floor와 같다"
+    )
+
+
 class InspectionResult(BaseModel):
     """검수 1건의 결과. `GET /ai/jobs/{job_id}` 응답의 `result` 필드에 담긴다."""
 
@@ -309,6 +337,9 @@ class InspectionResult(BaseModel):
         default_factory=list, description="판매자·FE에 보일 주의 문구(모델 한계 안내 등)"
     )
     latency_ms: float = Field(description="워커의 추론+후처리 소요 시간(큐 대기 제외)")
+    scoring: ScoringPolicy | None = Field(
+        default=None, description="점수·등급 계산 규칙(CH036 2-C). 옛 워커 결과는 None"
+    )
 
 
 # 활성 설정 노출용 스키마(`GET /quality/prompt-sets`)는 제거했다 — 프롬프트·임계치·하자 분류

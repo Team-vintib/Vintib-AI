@@ -58,8 +58,10 @@ from sam3.prompts import select_prompt_set  # noqa: E402
 from sam3.scoring import (  # noqa: E402
     build_notes,
     score_findings,
+    scoring_policy,
     summarize,
     summarize_by_image,
+    with_penalties,
 )
 from sam3.segmenter import (  # noqa: E402
     ImageFetchFailed,
@@ -225,6 +227,8 @@ class QualityCheckWorker(BaseWorker):
         if payload.get("include_descriptions"):
             self._ensure_vlm_loaded()
             findings = attach_descriptions(results, extracted.findings, self._describer)
+        # finding별 감점(CH036 2-C) — FE가 하자를 제외했을 때 점수를 다시 계산한다.
+        findings = with_penalties(findings)
 
         result = {
             "inspection_id": f"insp_{product_id}_{self.worker_id}",
@@ -246,6 +250,7 @@ class QualityCheckWorker(BaseWorker):
             "annotated_images": [m.to_dict() for m in annotated_images],
             "notes": notes,
             "latency_ms": round((time.perf_counter() - started) * 1000, 3),
+            "scoring": scoring_policy(),
         }
 
         # 유사 상품 추천용 임베딩(범위: 계산+저장까지만) — SAM3가 하자 탐지 전에 이미 만든

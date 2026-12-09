@@ -149,6 +149,28 @@ BE가 이 경로로 접수하지 않는다. `chat_rag`는 AI 채팅 서비스가
 원본 사진으로 임베딩)다. **`garment_embedding`(512개 실수)은 결과에 남지 않는다.** 워커가 보낸 벡터는
 게이트웨이가 pgvector에 적재한 뒤 결과에서 뺀다. `full` 결과도 같다(`embedding_source`는 `crop`).
 
+**`full` 결과에 더해진 필드(CH036 2-C).** 둘 다 선택 필드라 옛 워커 결과에는 없다.
+
+- `findings[].penalty`: 그 항목의 감점(소수 넷째 자리).
+- `scoring`: 점수 규칙. 값은 워커 `worker/models/sam3/registry.py`가 단일 출처다.
+
+```json
+"scoring": {
+  "base": 100.0,
+  "floor": 0.0,
+  "grade_thresholds": [
+    {"grade": "S", "min_score": 90.0},
+    {"grade": "A", "min_score": 75.0},
+    {"grade": "B", "min_score": 55.0},
+    {"grade": "C", "min_score": 0.0}
+  ]
+}
+```
+
+`condition_score` = `max(floor, base − Σ penalty)`를 소수 첫째 자리로 반올림한 값이다. 등급은
+`grade_thresholds`를 위에서부터 보고 처음 `score >= min_score`를 만족하는 것이다. 판매자가 하자를
+제외하면 남은 `penalty`로 같은 식을 다시 계산한다(FE 047).
+
 ## 가격책정 결과: `result.grade_prices`
 
 `GET /ai/jobs/{job_id}`의 `result`는 `PricingResult`다(`app/pricing/schemas.py`). 기존 필드와 요청
