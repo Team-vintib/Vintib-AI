@@ -92,6 +92,7 @@ def test_payload_carries_everything_the_worker_needs(client, fake_redis):
     assert set(payload) == {
         "product_id",
         "image_urls",
+        "mode",
         "category",
         "base_color",
         "include_attention_maps",
@@ -109,6 +110,7 @@ def test_defaults_are_filled_before_enqueue(client, fake_redis):
     client.post("/quality/inspections", json=_payload())
 
     payload = json.loads(fake_redis.pushed[0][1])["payload"]
+    assert payload["mode"] == "full"
     assert payload["base_color"] == "LIGHT"
     assert payload["include_attention_maps"] is False
     assert payload["include_descriptions"] is False
@@ -138,6 +140,34 @@ def test_invalid_request_never_reaches_the_queue(client, fake_redis, overrides):
     큐에 들어가면 워커가 모델을 로드하고 나서야 실패한다.
     """
     response = client.post("/quality/inspections", json=_payload(**overrides))
+
+    assert response.status_code == 422
+    assert fake_redis.pushed == []
+
+
+# --- 임베딩 전용 모드 (CH036 2-B) --------------------------------------------
+
+
+def test_embedding_only_is_enqueued_without_category(client, fake_redis):
+    """SAM3 하자 프롬프트가 없는 카테고리(신발·가방 등)도 임베딩을 만들 수 있게 접수한다."""
+    body = _payload(mode="embedding_only")
+    del body["category"]
+
+    response = client.post("/quality/inspections", json=body)
+
+    assert response.status_code == 200
+    key, raw = fake_redis.pushed[0]
+    assert key == "queue:quality_check"  # 같은 큐·같은 워커
+    payload = json.loads(raw)["payload"]
+    assert payload["mode"] == "embedding_only"
+    assert payload["category"] is None
+
+
+def test_full_mode_without_category_is_rejected(client, fake_redis):
+    body = _payload()
+    del body["category"]
+
+    response = client.post("/quality/inspections", json=body)
 
     assert response.status_code == 422
     assert fake_redis.pushed == []

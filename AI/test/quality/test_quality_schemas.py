@@ -149,6 +149,36 @@ def test_request_requires_core_fields(field):
         InspectionRequest(**payload)
 
 
+def test_request_defaults_to_full_mode():
+    assert InspectionRequest(**_request()).mode == "full"
+
+
+def test_full_mode_requires_category():
+    payload = _request(mode="full")
+    del payload["category"]
+    with pytest.raises(ValidationError, match="category"):
+        InspectionRequest(**payload)
+
+
+def test_embedding_only_allows_missing_category():
+    payload = _request(mode="embedding_only")
+    del payload["category"]
+
+    request = InspectionRequest(**payload)
+
+    assert (request.mode, request.category) == ("embedding_only", None)
+
+
+def test_embedding_only_still_validates_a_given_category():
+    with pytest.raises(ValidationError):
+        InspectionRequest(**_request(mode="embedding_only", category="SOCKS"))
+
+
+def test_request_rejects_unknown_mode():
+    with pytest.raises(ValidationError):
+        InspectionRequest(**_request(mode="defects_only"))
+
+
 # --- 응답 모델 -----------------------------------------------------------
 
 

@@ -1,5 +1,7 @@
-"""`worker/quality_check_worker_example.py`의 `_embed_first_garment()` 검증 — 유사 상품
-추천용 임베딩 계산을 검수 결과에 실을지 말지 결정하는 순수 로직.
+"""`worker/quality_check_worker_example.py` 검증.
+
+- `_embed_first_garment()`: 유사 상품 추천용 임베딩을 검수 결과에 실을지 말지 결정하는 순수 로직.
+- `run_inference()`: 임베딩 전용 모드(CH036 2-B, 스텁 세그멘터).
 
 실제 임베딩 계산(`sam3.garment_embedding.embed_garment`)은 torch가 필요해 여기서
 monkeypatch로 대체한다. `AI/test/conftest.py`가 `worker/`를 sys.path에 넣어 둬서
@@ -8,7 +10,9 @@ monkeypatch로 대체한다. `AI/test/conftest.py`가 `worker/`를 sys.path에 �
 
 from types import SimpleNamespace
 
+import pytest
 import quality_check_worker_example as worker_module
+from sam3.segmenter import ImageFetchFailed, MockSegmenter
 
 
 def _result(garment_crop=None):
@@ -62,3 +66,144 @@ def test_unexpected_error_is_swallowed(monkeypatch):
     out = worker_module.QualityCheckWorker._embed_first_garment([_result(garment_crop="crop")])
 
     assert out is None
+
+
+# --- run_inference: 임베딩 전용 모드(CH036 2-B) -----------------------------------------
+
+
+class _StubSegmenter:
+    """사진(이 테스트에서는 URL 문자열)마다 크롭을 미리 정해 둔 세그멘터. 하자 탐지는 금지."""
+
+    def __init__(self, crops: dict[str, object]):
+        self._crops = crops
+        self.cropped: list[str] = []
+
+    def crop_garment(self, image):
+        self.cropped.append(image)
+        crop = self._crops.get(image)
+        return None if crop is None else SimpleNamespace(image=crop)
+
+    def segment(self, target, image_index):
+        raise AssertionError("embedding_only는 하자 탐지를 하지 않는다")
+
+
+@pytest.fixture
+def worker(monkeypatch):
+    monkeypatch.setenv("GATEWAY_URL", "http://gateway.test")
+    monkeypatch.setenv("WORKER_API_KEY", "k")
+    monkeypatch.setattr(worker_module, "QUALITY_BACKEND", "mock")
+    logged = []
+    monkeypatch.setattr(worker_module, "log_inspection_result", lambda p, r: logged.append(r))
+    instance = worker_module.QualityCheckWorker()
+    instance.logged = logged
+    return instance
+
+
+@pytest.fixture
+def images(monkeypatch):
+    """`load_source_image`가 URL을 그대로 돌려주게 한다. `failing`에 넣은 URL은 읽기 실패."""
+    failing: set[str] = set()
+
+    def _load(url):
+        if url in failing:
+            raise ImageFetchFailed(url)
+        return url
+
+    monkeypatch.setattr(worker_module, "load_source_image", _load)
+    return failing
+
+
+@pytest.fixture
+def embedded(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        worker_module, "embed_garment", lambda image: calls.append(image) or [0.5, 0.5]
+    )
+    return calls
+
+
+def _embedding_only(*urls) -> dict:
+    # category가 없다 — embedding_only 경로는 payload["category"]를 읽지 않는다.
+    return {"product_id": 7, "image_urls": list(urls), "mode": "embedding_only"}
+
+
+def test_embedding_only_embeds_the_first_crop(worker, images, embedded):
+    worker._segmenter = _StubSegmenter({"front": None, "back": "crop-back", "side": "crop-side"})
+
+    result = worker.run_inference(_embedding_only("front", "back", "side"))
+
+    assert result == {
+        "product_id": 7,
+        "mode": "embedding_only",
+        "garment_embedding": [0.5, 0.5],
+        "garment_embedding_model_id": worker_module.EMBEDDING_MODEL_ID,
+        "embedding_source": "crop",
+    }
+    assert embedded == ["crop-back"]
+    assert worker._segmenter.cropped == ["front", "back"]  # 첫 크롭에서 멈춘다
+    assert worker.logged == []  # 하자 판정 로그는 남기지 않는다
+
+
+def test_embedding_only_falls_back_to_the_first_original(worker, images, embedded):
+    worker._segmenter = _StubSegmenter({})
+
+    result = worker.run_inference(_embedding_only("front", "back"))
+
+    assert result["embedding_source"] == "full_image"
+    assert embedded == ["front"]
+
+
+def test_embedding_only_skips_unreadable_images(worker, images, embedded):
+    worker._segmenter = _StubSegmenter({})
+    images.add("front")
+
+    result = worker.run_inference(_embedding_only("front", "back"))
+
+    assert (result["embedding_source"], embedded) == ("full_image", ["back"])
+
+
+def test_embedding_only_fails_when_no_image_can_be_read(worker, images, embedded):
+    worker._segmenter = _StubSegmenter({})
+    images.update({"front", "back"})
+
+    with pytest.raises(ImageFetchFailed):
+        worker.run_inference(_embedding_only("front", "back"))
+    assert embedded == []
+
+
+def test_embedding_only_does_not_swallow_embedding_errors(worker, images, monkeypatch):
+    """임베딩이 이 job의 유일한 산출물이다 — 실패를 올려 게이트웨이가 재시도하게 한다."""
+    worker._segmenter = _StubSegmenter({"front": "crop"})
+
+    def _raise(image):
+        raise worker_module.GarmentEmbeddingNotReady("torch 없음")
+
+    monkeypatch.setattr(worker_module, "embed_garment", _raise)
+
+    with pytest.raises(worker_module.GarmentEmbeddingNotReady):
+        worker.run_inference(_embedding_only("front"))
+
+
+def test_mock_segmenter_never_finds_a_garment():
+    """목업은 의류를 검출하지 못한다 — 임베딩 전용 모드는 원본으로 폴백한다."""
+    assert MockSegmenter().crop_garment(object()) is None
+
+
+def _full(product_id: int) -> dict:
+    return {
+        "product_id": product_id,
+        "image_urls": ["https://x/front.jpg", "https://x/back.jpg"],
+        "category": "TOP_KNIT",
+    }
+
+
+def test_full_result_marks_crop_embedding_source(worker, monkeypatch):
+    worker._segmenter = MockSegmenter()
+    monkeypatch.setattr(
+        worker_module.QualityCheckWorker, "_embed_first_garment", staticmethod(lambda r: [0.1])
+    )
+
+    result = worker.run_inference(_full(1))
+
+    assert (result["garment_embedding"], result["embedding_source"]) == ([0.1], "crop")
+    assert result["garment_category"] == "TOP_KNIT"

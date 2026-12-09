@@ -112,6 +112,13 @@ class DefectSegmenter(ABC):
         """준비되지 않았으면 `SegmenterNotReady`, 이미지를 못 읽으면 `ImageFetchFailed`."""
         raise NotImplementedError
 
+    def crop_garment(self, image: Image.Image) -> GarmentCrop | None:
+        """의류 영역 크롭. 의류를 검출하지 못하는 백엔드(목업)는 늘 `None`이다.
+
+        `None`이면 호출자가 원본으로 폴백할지 정한다(임베딩 전용 모드, CH036 2-B).
+        """
+        return None
+
 
 # --- 좌표 유틸 (마스킹 전처리·좌표 복원 공용) --------------------------------
 

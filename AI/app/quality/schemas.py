@@ -11,8 +11,9 @@
 """
 
 from enum import Enum
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class GarmentCategory(str, Enum):
@@ -103,8 +104,18 @@ class GarmentSection(str, Enum):
 # --- 요청 ------------------------------------------------------------------
 
 
+InspectionMode = Literal["full", "embedding_only"]
+
+
 class InspectionRequest(BaseModel):
-    """BE 상품 등록 흐름이 보내는 동기 검수 요청."""
+    """BE 상품 등록 흐름이 보내는 검수 요청.
+
+    `mode="embedding_only"`(CH036 2-B)는 하자 검수 없이 추천용 의류 임베딩만 만든다. SAM3 하자
+    프롬프트가 없는 카테고리(원피스·신발·가방 등)도 임베딩을 갖게 하려는 것이라 이 모드에서만
+    `category`를 생략할 수 있다. 결과는 `InspectionResult`가 아니라
+    `{product_id, mode, garment_embedding_model_id, embedding_source}`다(벡터는 게이트웨이가
+    적재한 뒤 결과에서 뺀다).
+    """
 
     product_id: int = Field(
         ge=1,
@@ -115,7 +126,17 @@ class InspectionRequest(BaseModel):
         max_length=8,
         description="검수 대상 상품 이미지 URL. 순서가 곧 image_index",
     )
-    category: GarmentCategory = Field(description="프롬프트 세트·부위 라벨 선택 키")
+    mode: InspectionMode = Field(
+        default="full",
+        description=(
+            "full = 하자 검수 + 임베딩(기본, 지금 동작). embedding_only = 의류 크롭 임베딩만 "
+            "만든다(하자 탐지·설명·점수 없음)"
+        ),
+    )
+    category: GarmentCategory | None = Field(
+        default=None,
+        description="프롬프트 세트·부위 라벨 선택 키. full 모드에서는 필수, embedding_only는 생략 가능",
+    )
     base_color: BaseColor = Field(
         default=BaseColor.light, description="기본색. 프롬프트 문구를 보정한다"
     )
@@ -143,6 +164,12 @@ class InspectionRequest(BaseModel):
             " 추가돼 켜면 응답이 느려진다"
         ),
     )
+
+    @model_validator(mode="after")
+    def _category_required_for_full(self) -> "InspectionRequest":
+        if self.mode == "full" and self.category is None:
+            raise ValueError("mode=full이면 category가 필요합니다")
+        return self
 
 
 # --- 접수 응답 --------------------------------------------------------------

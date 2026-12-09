@@ -168,6 +168,15 @@ def _ingest_quality_embedding_result(result: dict) -> None:
         print(f"[gateway] 의류 임베딩 저장 실패(product_id={result.get('product_id')}): {exc}")
 
 
+def _without_garment_embedding(result: dict) -> dict:
+    """적재를 시도한 뒤 `result:{id}`에 저장할 검수 결과 — 벡터만 뺀다(CH036 2-B).
+
+    BE가 결과를 JSONB로 그대로 저장해 512개 실수가 상품마다 남던 것을 없앤다. BE·FE는 이
+    필드를 읽지 않는다. 모델 id와 `embedding_source`는 남긴다(어떤 벡터가 적재됐는지 확인용).
+    """
+    return {key: value for key, value in result.items() if key != "garment_embedding"}
+
+
 def _ingest_quality_attention_maps(result: dict) -> None:
     """검수 워커가 낸 `attention_maps[]`를 로그 테이블에 append한다(판단 근거 확인용, 성능/
     임계치 튜닝 시 다시 들여다보기 위함). `include_attention_maps`를 안 요청했으면 빈 리스트라
@@ -479,14 +488,16 @@ def submit_result(
         # 이미 회수된 job의 결과가 늦게 와도 받는다(결과 덮어쓰기·임베딩 upsert라 멱등).
         # 큐에 다시 들어간 사본은 poll이 꺼낼 때 건너뛴다.
         r.hdel(inflight_key, job.job_id)
-        store_job_result(job.job_id, "success", result=result, worker_id=worker_id)
+        stored = result
+        if job.type == "quality_check" and result is not None:
+            _ingest_quality_embedding_result(result)
+            _ingest_quality_attention_maps(result)
+            stored = _without_garment_embedding(result)
+        store_job_result(job.job_id, "success", result=stored, worker_id=worker_id)
         if job.type == "stt" and result is not None:
             _ingest_stt_result(result)
         elif job.type == "chat_rag" and result is not None:
             _ingest_chat_rag_result(job, result)
-        elif job.type == "quality_check" and result is not None:
-            _ingest_quality_embedding_result(result)
-            _ingest_quality_attention_maps(result)
         return {"ok": True}
 
     if not _accept_failure_report(job, inflight_key):

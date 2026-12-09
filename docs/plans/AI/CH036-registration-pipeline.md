@@ -296,6 +296,26 @@ SAM3 미지원 카테고리(원피스·신발·가방·액세서리)도 등록 �
   가리기(`_accept_failure_report`)도 같은 헬퍼(`_load_inflight`)를 써서 깨진 항목을 "항목 없음"으로
   본다(본문을 잃었으니 그 보고가 유일한 재시도 경로다). 조회 경로에서 깨진 항목을 지운 job은 회수할
   본문이 없어 `processing`으로 남고, 결과가 오지 않으면 TTL 뒤 사라진다.
+- 2-B(2026-12-09): 계획대로 넣었고, 계획에 없던 부분을 아래처럼 정했다.
+  - `mode`는 `Literal["full", "embedding_only"]`이다(다른 enum처럼 대문자 값이 아니다 — 요청 계약에
+    적힌 소문자 그대로). `category`는 `None` 기본값 + 검증기로 `full`일 때만 필수다. `embedding_only`에
+    `category`를 보내도 받되 6종 enum 검증은 그대로 한다. 접수 payload에는 `mode`가 늘 실리고,
+    `embedding_only`는 `category: null`로 실린다.
+  - 세그멘터 인터페이스(`DefectSegmenter`)에 `crop_garment()` 기본 구현(늘 `None`)을 더했다. 목업
+    백엔드는 의류를 못 찾으므로 `embedding_only`가 첫 원본으로 폴백한다(torch가 없으면 임베딩에서 실패).
+  - "첫 원본"은 읽기에 성공한 첫 사진이다. 읽지 못한 사진은 건너뛰고, 한 장도 못 읽으면
+    `ImageFetchFailed`로 job이 실패한다.
+  - `embedding_only`는 임베딩 실패(`GarmentEmbeddingNotReady` 포함)를 삼키지 않고 job 실패로 올린다
+    (게이트웨이가 재시도한다). 검수 경로(`_embed_first_garment`)는 지금처럼 삼킨다. 판단 근거
+    로그(CH008)는 하자 판정 기록이라 `embedding_only`에서는 남기지 않는다. 결과에 `latency_ms`는 없다.
+  - `full` 결과의 `embedding_source`는 임베딩을 실을 때만 `"crop"`으로 넣는다(검수 경로는 크롭이
+    있을 때만 임베딩한다). `mode` 필드는 `embedding_only` 결과에만 있다.
+  - 게이트웨이는 `quality_check` 성공 결과를 적재(임베딩·attention map)한 **뒤에** 벡터를 뺀 사본을
+    `result:{id}`에 저장한다. 전에는 저장 뒤 적재였다. 모드와 무관하게 뺀다.
+  - 백필은 `segment()`(더미 프롬프트로 하자 탐지까지) 대신 `load_source_image()` + `crop_garment()`를
+    쓴다. 옷을 못 찾은 상품은 지금처럼 건너뛴다 — 원본 폴백은 등록 시점의 `embedding_only`만 한다.
+    시드의 신발·가방 상품에도 원본 임베딩을 채울지는 미결정 6(추천 평가)과 같이 정한다.
+  - 계약 테스트: 2-B는 워커 계약 사본(`contracts.py`)을 바꾸지 않아 계약 테스트는 그대로다.
 
 ### 1-A 측정 결과 (사용자 실행 대기)
 
@@ -311,7 +331,7 @@ python crop_effect_eval.py --base-url https://<BE 주소> --limit 60
 - [x] Jira 작업 생성(에픽 `S15P11A108-211`): 627(설계·요청), 628(2-A), 629(2-B), 630(2-C), 631(2-D)
 - [x] 요청 문서 BE 052, FE 047 작성
 - [x] 2-A 게이트웨이 임대·회수(`app/gateway/registry.py`, 실패 보고 가리기 포함) + `test_gateway_job_lease.py`, `infra-architecture.md` §6 갱신
-- [ ] 2-B `InspectionRequest.mode`, 워커 `embedding_only` 경로, 결과 벡터 제거, 백필 스크립트 `crop_garment()` 전환 + 테스트, 계약 테스트·`api-reference.md` 갱신
+- [x] 2-B `InspectionRequest.mode`, 워커 `embedding_only` 경로, 결과 벡터 제거, 백필 스크립트 `crop_garment()` 전환 + 테스트, 계약 테스트·`api-reference.md` 갱신
 - [ ] 2-C finding `penalty`·결과 `scoring` + 테스트, 스키마·계약 테스트·`api-reference.md` 갱신
 - [ ] 2-D `AI/validation/QUALITY/feedback-acceptance/`(SQL, 집계 스크립트, 집계 단위 테스트, README)
 - [ ] 2-D 사용자 로컬 실행 → 결과를 이 문서에 기록
