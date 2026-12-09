@@ -8,10 +8,11 @@
 **품질검수 큐(`POST /quality/inspections`)를 거치지 않는다.** 백필은 하자 탐지·점수·
 오버레이가 전혀 필요 없는데, 그 큐에 태우면 BE+Redis+AI 게이트웨이+GPU 워커가 전부 떠
 있어야 한다 — 불필요한 의존이다. 대신 이 스크립트가 직접 우리 모델을 호출한다: SAM3로
-옷을 탐지·크롭하고(`worker/models/sam3/segmenter.py`), zero-shot CLIP으로 임베딩한 뒤
-(`worker/models/sam3/garment_embedding.py`), pgvector에 저장한다
-(`app/recommend/personalize/embedding_store.py`) — 신규 등록 상품의 품질검수 파이프라인이
-쓰는 것과 정확히 같은 함수를 그대로 재사용한다.
+옷만 탐지·크롭하고(`Sam3PcsSegmenter.crop_garment()`, 하자 탐지 없음), zero-shot CLIP으로
+임베딩한 뒤(`worker/models/sam3/garment_embedding.py`), pgvector에 저장한다
+(`app/recommend/personalize/embedding_store.py`) — 품질검수 워커(검수·임베딩 전용 모드)가
+쓰는 것과 같은 함수다. 예전에는 `segment()`를 더미 프롬프트로 불러 하자 탐지까지 돌았다
+(CH036 2-B에서 크롭만 하도록 바꿨다).
 
 **카테고리는 BE의 categoryId를 문자열로 그대로 저장한다**(CH024 Q4 — "BE가 지정한 거에
 맞춰야 한다"). 예전엔 `product_classifier.taxonomy.CATEGORY_ID_MAP`을 거꾸로 조회해 35종
@@ -53,19 +54,12 @@ import httpx  # noqa: E402
 
 from app.recommend.personalize import embedding_store  # noqa: E402
 from app.recommend.personalize.embedding_store import VISIBLE_SALE_STATUS  # noqa: E402
-from sam3.contracts import BaseColor, GarmentCategory  # noqa: E402
 from sam3.garment_embedding import (  # noqa: E402
     EMBEDDING_MODEL_ID,
     GarmentEmbeddingNotReady,
     embed_garment,
 )
-from sam3.prompts import select_prompt_set  # noqa: E402
-from sam3.segmenter import ImageFetchFailed, InspectionTarget, build_segmenter  # noqa: E402
-
-# 세그멘테이션에 필요한 형식상의 값 — `Sam3PcsSegmenter._detect_garment()`가 카테고리
-# 무관 프롬프트로 옷을 찾아 실제 크롭 결과에는 영향이 없다(하자-탐지 프롬프트 선택에만
-# 쓰이는데, 백필은 하자 탐지를 안 한다).
-_DUMMY_PROMPT_SET = select_prompt_set(GarmentCategory.top_shirt, BaseColor.light)
+from sam3.segmenter import ImageFetchFailed, build_segmenter, load_source_image  # noqa: E402
 
 
 def category_value(category_id: int | None) -> str | None:
@@ -111,24 +105,23 @@ def has_existing_embedding(product_id: int) -> bool:
 def backfill_one(
     segmenter, product_id: int, image_urls: list[str], category_id: int | None
 ) -> bool:
-    """한 상품을 실제로 처리한다 — SAM3 탐지+크롭 -> zero-shot CLIP 임베딩 -> pgvector 저장.
+    """한 상품을 실제로 처리한다 — SAM3 의류 크롭 -> zero-shot CLIP 임베딩 -> pgvector 저장.
 
-    torch/SAM3가 필요해 유닛 테스트 대상이 아니다(`embed_garment()`/`segmenter.segment()`와
-    같은 성격 — 로컬 GPU 환경에서 수동 검증한다). 여러 이미지 중 옷을 찾은 첫 장만 쓴다
-    (`_embed_first_garment()`와 같은 이유 — 상품당 벡터는 1개면 충분하다).
+    실제 모델은 torch/SAM3가 필요해 테스트는 가짜 세그멘터로 제어 흐름만 본다(정확도는 로컬
+    GPU 환경에서 수동 검증한다). 여러 이미지 중 옷을 찾은 첫 장만 쓴다(상품당 벡터는 1개면
+    충분하다). 옷을 못 찾으면 원본으로 대신하지 않고 건너뛴다 — 원본 폴백은 등록 시점의
+    임베딩 전용 모드만 한다.
     """
-    target = InspectionTarget(
-        product_id=product_id, image_urls=tuple(image_urls), prompt_set=_DUMMY_PROMPT_SET
-    )
     garment_crop = None
-    for i in range(len(image_urls)):
+    for i, url in enumerate(image_urls):
         try:
-            result = segmenter.segment(target, i)
+            image = load_source_image(url)
         except ImageFetchFailed as exc:
             print(f"[backfill] product_id={product_id} 이미지 {i} 로드 실패: {exc}")
             continue
-        if result.garment_crop is not None:
-            garment_crop = result.garment_crop
+        garment = segmenter.crop_garment(image)
+        if garment is not None:
+            garment_crop = garment.image
             break
 
     if garment_crop is None:

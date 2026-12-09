@@ -168,6 +168,15 @@ def _ingest_quality_embedding_result(result: dict) -> None:
         print(f"[gateway] 의류 임베딩 저장 실패(product_id={result.get('product_id')}): {exc}")
 
 
+def _without_garment_embedding(result: dict) -> dict:
+    """적재를 시도한 뒤 `result:{id}`에 저장할 검수 결과 — 벡터만 뺀다(CH036 2-B).
+
+    BE가 결과를 JSONB로 그대로 저장해 512개 실수가 상품마다 남던 것을 없앤다. BE·FE는 이
+    필드를 읽지 않는다. 모델 id와 `embedding_source`는 남긴다(어떤 벡터가 적재됐는지 확인용).
+    """
+    return {key: value for key, value in result.items() if key != "garment_embedding"}
+
+
 def _ingest_quality_attention_maps(result: dict) -> None:
     """검수 워커가 낸 `attention_maps[]`를 로그 테이블에 append한다(판단 근거 확인용, 성능/
     임계치 튜닝 시 다시 들여다보기 위함). `include_attention_maps`를 안 요청했으면 빈 리스트라
@@ -378,11 +387,32 @@ def _parse_inflight(raw: str) -> tuple[Job, float]:
     return Job.model_validate(entry["job"]), float(entry["lease_until"])
 
 
+def _load_inflight(inflight_key: str, job_id: str, raw: str) -> tuple[Job, float] | None:
+    """임대 항목을 읽는다. 깨진 항목은 로그를 남기고 지운 뒤 None이다.
+
+    지우지 않으면 그 기능의 poll이 매번 같은 항목에서 500이 된다. 본문을 읽을 수 없으니
+    회수할 수도 없다 — 결과 키는 `processing`으로 남아 워커의 결과 제출을 그대로 받고,
+    결과가 오지 않으면 TTL(1시간) 뒤 사라진다.
+    """
+    try:
+        return _parse_inflight(raw)
+    except (ValueError, KeyError, TypeError) as exc:  # JSON·검증 오류는 ValueError 하위다
+        print(
+            f"[gateway] 읽을 수 없는 임대 항목을 지움(key={inflight_key}, job_id={job_id}): {exc}"
+        )
+        r.hdel(inflight_key, job_id)
+        return None
+
+
 def _reclaim_expired_leases(feature: str) -> None:
     """그 기능의 `inflight`에서 임대가 지난 job을 모두 회수한다."""
     now = _now_epoch()
-    for job_id, raw in r.hgetall(f"{INFLIGHT_PREFIX}{feature}").items():
-        job, lease_until = _parse_inflight(raw)
+    inflight_key = f"{INFLIGHT_PREFIX}{feature}"
+    for job_id, raw in r.hgetall(inflight_key).items():
+        loaded = _load_inflight(inflight_key, job_id, raw)
+        if loaded is None:
+            continue
+        job, lease_until = loaded
         if lease_until <= now:
             _reclaim(feature, job_id, job)
 
@@ -395,10 +425,14 @@ def _reclaim_job_if_lease_expired(job_id: str) -> bool:
     job) 손대지 않는다.
     """
     for feature in get_args(FeatureType):
-        raw = r.hget(f"{INFLIGHT_PREFIX}{feature}", job_id)
+        inflight_key = f"{INFLIGHT_PREFIX}{feature}"
+        raw = r.hget(inflight_key, job_id)
         if raw is None:
             continue
-        job, lease_until = _parse_inflight(raw)
+        loaded = _load_inflight(inflight_key, job_id, raw)
+        if loaded is None:
+            return False
+        job, lease_until = loaded
         if lease_until > _now_epoch():
             return False
         return _reclaim(feature, job_id, job)
@@ -454,14 +488,16 @@ def submit_result(
         # 이미 회수된 job의 결과가 늦게 와도 받는다(결과 덮어쓰기·임베딩 upsert라 멱등).
         # 큐에 다시 들어간 사본은 poll이 꺼낼 때 건너뛴다.
         r.hdel(inflight_key, job.job_id)
-        store_job_result(job.job_id, "success", result=result, worker_id=worker_id)
+        stored = result
+        if job.type == "quality_check" and result is not None:
+            _ingest_quality_embedding_result(result)
+            _ingest_quality_attention_maps(result)
+            stored = _without_garment_embedding(result)
+        store_job_result(job.job_id, "success", result=stored, worker_id=worker_id)
         if job.type == "stt" and result is not None:
             _ingest_stt_result(result)
         elif job.type == "chat_rag" and result is not None:
             _ingest_chat_rag_result(job, result)
-        elif job.type == "quality_check" and result is not None:
-            _ingest_quality_embedding_result(result)
-            _ingest_quality_attention_maps(result)
         return {"ok": True}
 
     if not _accept_failure_report(job, inflight_key):
@@ -489,8 +525,10 @@ def _accept_failure_report(job: Job, inflight_key: str) -> bool:
       `queued`, 끝난 `success`·`failed`, 결과 키 만료)는 무시한다.
     """
     raw = r.hget(inflight_key, job.job_id)
-    if raw is not None:
-        current, _ = _parse_inflight(raw)
+    # 깨진 항목은 지우고 "항목 없음"으로 본다 — 본문을 잃었으니 이 보고가 유일한 재시도 경로다.
+    loaded = _load_inflight(inflight_key, job.job_id, raw) if raw is not None else None
+    if loaded is not None:
+        current, _ = loaded
         if current.retry_count != job.retry_count:
             print(
                 f"[gateway] 회수된 사본의 실패 보고를 무시함(job_id={job.job_id}, "

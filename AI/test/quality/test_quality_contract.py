@@ -15,7 +15,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from sam3 import contracts
+from sam3 import contracts, scoring
 
 from app.quality import schemas
 
@@ -126,6 +126,38 @@ def test_worker_output_validates_against_gateway_schema():
     gateway_finding = schemas.Finding(**finding.to_dict())
     assert gateway_finding.no == 1
     assert gateway_finding.label == "오염"
+
+
+def test_finding_penalty_is_optional_on_both_sides():
+    """옛 워커 결과(penalty 없음)도, 새 결과(penalty 있음)도 게이트웨이 스키마를 통과한다."""
+    base = {
+        "key": "stain_0_5_1",
+        "defect_type": contracts.DefectType.stain,
+        "status": contracts.FindingStatus.detected,
+        "image_index": 0,
+        "section_no": 5,
+        "section": contracts.GarmentSection.chest_center,
+        "confidence": 0.81,
+        "area_ratio": 0.031,
+        "bbox": (0.42, 0.35, 0.55, 0.47),
+        "severity": contracts.Severity.moderate,
+        "matched_prompt": "a stain on fabric",
+        "statement_required": True,
+        "needs_seller_review": False,
+    }
+    old = contracts.Finding(**base).to_dict()
+    new = scoring.with_penalties([contracts.Finding(**base)])[0].to_dict()
+
+    assert old["penalty"] is None
+    assert schemas.Finding(**old).penalty is None
+    assert new["penalty"] == round(scoring.penalty_of(contracts.Finding(**base)), 4)
+    assert schemas.Finding(**new).penalty == new["penalty"]
+
+
+def test_worker_scoring_policy_validates_against_gateway_schema():
+    policy = schemas.ScoringPolicy(**scoring.scoring_policy())
+
+    assert [t.grade for t in policy.grade_thresholds] == list(schemas.ConditionGrade)
 
 
 def test_worker_contract_imports_stay_lightweight():

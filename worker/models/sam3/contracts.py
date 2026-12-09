@@ -110,6 +110,8 @@ class Finding:
     no: int | None = None
     label: str | None = None
     description: str | None = None
+    # CH036 2-C. 이 항목의 감점(소수 넷째 자리). scoring.with_penalties()가 채운다.
+    penalty: float | None = None
 
     def to_dict(self) -> dict:
         return {key: _plain(value) for key, value in asdict(self).items()}

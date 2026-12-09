@@ -11,8 +11,9 @@
 """
 
 from enum import Enum
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class GarmentCategory(str, Enum):
@@ -103,8 +104,18 @@ class GarmentSection(str, Enum):
 # --- 요청 ------------------------------------------------------------------
 
 
+InspectionMode = Literal["full", "embedding_only"]
+
+
 class InspectionRequest(BaseModel):
-    """BE 상품 등록 흐름이 보내는 동기 검수 요청."""
+    """BE 상품 등록 흐름이 보내는 검수 요청.
+
+    `mode="embedding_only"`(CH036 2-B)는 하자 검수 없이 추천용 의류 임베딩만 만든다. SAM3 하자
+    프롬프트가 없는 카테고리(원피스·신발·가방 등)도 임베딩을 갖게 하려는 것이라 이 모드에서만
+    `category`를 생략할 수 있다. 결과는 `InspectionResult`가 아니라
+    `{product_id, mode, garment_embedding_model_id, embedding_source}`다(벡터는 게이트웨이가
+    적재한 뒤 결과에서 뺀다).
+    """
 
     product_id: int = Field(
         ge=1,
@@ -115,7 +126,17 @@ class InspectionRequest(BaseModel):
         max_length=8,
         description="검수 대상 상품 이미지 URL. 순서가 곧 image_index",
     )
-    category: GarmentCategory = Field(description="프롬프트 세트·부위 라벨 선택 키")
+    mode: InspectionMode = Field(
+        default="full",
+        description=(
+            "full = 하자 검수 + 임베딩(기본, 지금 동작). embedding_only = 의류 크롭 임베딩만 "
+            "만든다(하자 탐지·설명·점수 없음)"
+        ),
+    )
+    category: GarmentCategory | None = Field(
+        default=None,
+        description="프롬프트 세트·부위 라벨 선택 키. full 모드에서는 필수, embedding_only는 생략 가능",
+    )
     base_color: BaseColor = Field(
         default=BaseColor.light, description="기본색. 프롬프트 문구를 보정한다"
     )
@@ -143,6 +164,12 @@ class InspectionRequest(BaseModel):
             " 추가돼 켜면 응답이 느려진다"
         ),
     )
+
+    @model_validator(mode="after")
+    def _category_required_for_full(self) -> "InspectionRequest":
+        if self.mode == "full" and self.category is None:
+            raise ValueError("mode=full이면 category가 필요합니다")
+        return self
 
 
 # --- 접수 응답 --------------------------------------------------------------
@@ -211,6 +238,14 @@ class Finding(BaseModel):
             "개별 생성 실패)에는 None"
         ),
     )
+    penalty: float | None = Field(
+        default=None,
+        description=(
+            "이 항목의 감점(소수 넷째 자리, CH036 2-C). condition_score = max(floor, base − Σpenalty)를"
+            " 소수 첫째 자리로 반올림한 값이다 — FE가 하자를 제외했을 때 이 합으로 점수를 다시"
+            " 계산한다. 옛 워커 결과는 None"
+        ),
+    )
 
 
 class SectionScore(BaseModel):
@@ -256,6 +291,26 @@ class AnnotatedImage(BaseModel):
     url: str
 
 
+class GradeThreshold(BaseModel):
+    """등급 하한 1개. 위에서부터 처음 `score >= min_score`를 만족하는 등급을 쓴다."""
+
+    grade: ConditionGrade
+    min_score: float
+
+
+class ScoringPolicy(BaseModel):
+    """점수 계산 규칙(CH036 2-C). 값은 워커 `worker/models/sam3/registry.py`가 단일 출처다.
+
+    FE는 이 값으로 점수·등급을 다시 계산하고 상수를 따로 갖지 않는다.
+    """
+
+    base: float = Field(description="하자가 없을 때 점수")
+    floor: float = Field(description="점수 하한")
+    grade_thresholds: list[GradeThreshold] = Field(
+        description="높은 등급부터. 마지막 항목의 min_score는 floor와 같다"
+    )
+
+
 class InspectionResult(BaseModel):
     """검수 1건의 결과. `GET /ai/jobs/{job_id}` 응답의 `result` 필드에 담긴다."""
 
@@ -282,6 +337,9 @@ class InspectionResult(BaseModel):
         default_factory=list, description="판매자·FE에 보일 주의 문구(모델 한계 안내 등)"
     )
     latency_ms: float = Field(description="워커의 추론+후처리 소요 시간(큐 대기 제외)")
+    scoring: ScoringPolicy | None = Field(
+        default=None, description="점수·등급 계산 규칙(CH036 2-C). 옛 워커 결과는 None"
+    )
 
 
 # 활성 설정 노출용 스키마(`GET /quality/prompt-sets`)는 제거했다 — 프롬프트·임계치·하자 분류

@@ -6,6 +6,8 @@ BE 네트워크 호출은 `httpx.MockTransport`로 흉내낸다. `backfill_one()
 있다. 실제 모델 정확도는 로컬 GPU 환경에서 수동 검증한다.
 """
 
+from types import SimpleNamespace
+
 import httpx
 
 from scripts import backfill_garment_embeddings as backfill
@@ -106,29 +108,37 @@ def test_fetch_product_detail_unwraps_data_envelope():
     assert detail == {"id": 42, "categoryName": "니트"}
 
 
-class _FakeResult:
-    def __init__(self, garment_crop):
-        self.garment_crop = garment_crop
-
-
 class _FakeSegmenter:
-    """image_index -> crop(또는 None/예외)을 미리 정해 둔 스텁."""
+    """image_index -> crop(또는 None/예외)을 미리 정해 둔 스텁.
 
-    def __init__(self, crops_by_index: dict[int, object]):
+    `backfill.load_source_image`도 함께 바꾼다 — URL `https://x/{i}.jpg`를 인덱스 i로 읽고,
+    값이 `ImageFetchFailed`인 인덱스는 읽기에서 실패한다. `crop_garment()`는 그 인덱스의 크롭을
+    `.image`에 담아 돌려준다(None이면 의류 미검출).
+    """
+
+    def __init__(self, crops_by_index: dict[int, object], monkeypatch):
         self._crops_by_index = crops_by_index
-        self.segmented_indices: list[int] = []
+        self.cropped_indices: list[int] = []
+        monkeypatch.setattr(backfill, "load_source_image", self._load)
 
-    def segment(self, target, image_index):
-        self.segmented_indices.append(image_index)
-        crop = self._crops_by_index.get(image_index, None)
-        if crop is backfill.ImageFetchFailed:
-            raise backfill.ImageFetchFailed(f"이미지 {image_index} 실패")
-        return _FakeResult(crop)
+    def _load(self, url):
+        index = int(url.rsplit("/", 1)[1].split(".")[0])
+        if self._crops_by_index.get(index) is backfill.ImageFetchFailed:
+            raise backfill.ImageFetchFailed(f"이미지 {index} 실패")
+        return index
+
+    def crop_garment(self, image):
+        self.cropped_indices.append(image)
+        crop = self._crops_by_index.get(image)
+        return None if crop is None else SimpleNamespace(image=crop)
+
+    def segment(self, target, image_index):  # 하자 탐지 경로를 다시 타면 안 된다
+        raise AssertionError("백필은 segment()를 부르지 않는다")
 
 
 class TestBackfillOne:
     def test_saves_embedding_using_first_successful_crop(self, monkeypatch):
-        segmenter = _FakeSegmenter({0: None, 1: "crop-1"})
+        segmenter = _FakeSegmenter({0: None, 1: "crop-1"}, monkeypatch)
         monkeypatch.setattr(backfill, "embed_garment", lambda crop: [0.1, 0.2])
         saved = []
         monkeypatch.setattr(
@@ -140,7 +150,7 @@ class TestBackfillOne:
         ok = backfill_one(segmenter, 1, ["https://x/0.jpg", "https://x/1.jpg"], category_id=24)
 
         assert ok is True
-        assert segmenter.segmented_indices == [0, 1]  # 0번은 크롭 없어 1번까지 진행
+        assert segmenter.cropped_indices == [0, 1]  # 0번은 크롭 없어 1번까지 진행
         assert saved == [
             {
                 "product_id": 1,
@@ -151,7 +161,7 @@ class TestBackfillOne:
         ]
 
     def test_returns_false_when_no_image_has_a_garment(self, monkeypatch):
-        segmenter = _FakeSegmenter({0: None, 1: None})
+        segmenter = _FakeSegmenter({0: None, 1: None}, monkeypatch)
         saved = []
         monkeypatch.setattr(
             backfill.embedding_store,
@@ -165,7 +175,7 @@ class TestBackfillOne:
         assert saved == []
 
     def test_image_fetch_failure_tries_next_image(self, monkeypatch):
-        segmenter = _FakeSegmenter({0: backfill.ImageFetchFailed, 1: "crop-1"})
+        segmenter = _FakeSegmenter({0: backfill.ImageFetchFailed, 1: "crop-1"}, monkeypatch)
         monkeypatch.setattr(backfill, "embed_garment", lambda crop: [0.3])
         saved = []
         monkeypatch.setattr(
@@ -180,7 +190,7 @@ class TestBackfillOne:
         assert saved[0]["category"] is None
 
     def test_embedding_not_ready_returns_false_without_saving(self, monkeypatch):
-        segmenter = _FakeSegmenter({0: "crop-0"})
+        segmenter = _FakeSegmenter({0: "crop-0"}, monkeypatch)
 
         def _explode(crop):
             raise backfill.GarmentEmbeddingNotReady("torch 없음")
