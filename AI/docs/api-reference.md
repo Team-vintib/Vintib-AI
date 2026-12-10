@@ -94,10 +94,14 @@ body는 feature별로 자유 형식 dict다(게이트웨이 레벨에서는 검�
   `guidance_scale=2.5`가 코드에 고정되어 있다. 비동기 전환/고도화 시 이 스키마가 실제로
   쓰일 예정이다(`AI/docs/tryon-advancement-strategy.md` 참고).
 
-### `quality_check` / `chat_rag` / `recommend_offline`
+### `quality_check`
 
-아직 워커가 없다(`worker/quality_check_worker_example.py`의 `run_inference()`는
-`NotImplementedError` 스텁). payload 계약은 미정.
+범용 경로 대신 검증이 붙은 `POST /quality/inspections`로 접수한다. 아래 "품질검수 요청·결과" 참고.
+
+### `chat_rag` / `recommend_offline`
+
+BE가 이 경로로 접수하지 않는다. `chat_rag`는 AI 채팅 서비스가 직접 넣고, `recommend_offline`은
+처리하는 워커가 없다.
 
 ## job 상태 조회: `GET /ai/jobs/{job_id}`
 
@@ -118,6 +122,54 @@ body는 feature별로 자유 형식 dict다(게이트웨이 레벨에서는 검�
 
 `failed`가 3회 재시도(`MAX_RETRY=3`)를 넘기면 dead-letter 큐로 이동하고 최종
 `status: "failed"`로 고정된다.
+
+## 품질검수 요청·결과: `POST /quality/inspections`
+
+요청은 `InspectionRequest`(`app/quality/schemas.py`), 결과는 `GET /ai/jobs/{job_id}`의 `result`로 온다.
+
+| 요청 필드 | 설명 |
+|---|---|
+| `mode` | `"full"`(기본, 하자 검수 + 임베딩) 또는 `"embedding_only"`(추천용 의류 임베딩만, CH036 2-B) |
+| `category` | `full`이면 필수(SAM3 6종 enum, 없으면 422). `embedding_only`면 생략할 수 있다 |
+| `product_id`, `image_urls`, `base_color`, `include_*` | 그대로. `embedding_only`에서는 `include_*`를 보내지 않거나 `false`로 보낸다 |
+
+**`embedding_only` 결과**는 검수 결과가 아니다. 등록 화면 상태와 무관하므로 BE는 job id를 저장하거나
+폴링하지 않아도 된다.
+
+```json
+{
+  "product_id": 1042,
+  "mode": "embedding_only",
+  "garment_embedding_model_id": "patrickjohncyh/fashion-clip",
+  "embedding_source": "crop"
+}
+```
+
+`embedding_source`는 `crop`(의류를 잘라 임베딩) 또는 `full_image`(어느 사진에서도 의류를 못 찾아 첫
+원본 사진으로 임베딩)다. **`garment_embedding`(512개 실수)은 결과에 남지 않는다.** 워커가 보낸 벡터는
+게이트웨이가 pgvector에 적재한 뒤 결과에서 뺀다. `full` 결과도 같다(`embedding_source`는 `crop`).
+
+**`full` 결과에 더해진 필드(CH036 2-C).** 둘 다 선택 필드라 옛 워커 결과에는 없다.
+
+- `findings[].penalty`: 그 항목의 감점(소수 넷째 자리).
+- `scoring`: 점수 규칙. 값은 워커 `worker/models/sam3/registry.py`가 단일 출처다.
+
+```json
+"scoring": {
+  "base": 100.0,
+  "floor": 0.0,
+  "grade_thresholds": [
+    {"grade": "S", "min_score": 90.0},
+    {"grade": "A", "min_score": 75.0},
+    {"grade": "B", "min_score": 55.0},
+    {"grade": "C", "min_score": 0.0}
+  ]
+}
+```
+
+`condition_score` = `max(floor, base − Σ penalty)`를 소수 첫째 자리로 반올림한 값이다. 등급은
+`grade_thresholds`를 위에서부터 보고 처음 `score >= min_score`를 만족하는 것이다. 판매자가 하자를
+제외하면 남은 `penalty`로 같은 식을 다시 계산한다(FE 047).
 
 ## 가격책정 결과: `result.grade_prices`
 

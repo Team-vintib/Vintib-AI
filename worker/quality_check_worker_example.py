@@ -5,6 +5,9 @@
 프롬프트 선택 → 세그멘테이션 → 하자 항목화 → 점수 → 넘버링 bbox 이미지 → (선택) 히트맵 업로드
 → (선택) 하자 한 줄 설명(sVLM) → 판단 근거 로컬 로그.
 
+`mode="embedding_only"`(CH036 2-B)면 하자 검수를 건너뛰고 의류 크롭 임베딩만 만든다 — SAM3
+하자 프롬프트가 없는 카테고리(원피스·신발·가방 등)도 추천용 벡터를 갖게 하려는 것이다.
+
 **GPU 없이도 돌릴 수 있다.** `QUALITY_BACKEND=mock`이면 목업으로 인스턴스를 합성하므로
 전 경로(항목화·점수·오버레이)를 그대로 검증할 수 있다. 하자 설명도 `QUALITY_VLM_BACKEND=mock`
 (기본값)이면 정적 문구로 채워 같은 방식으로 torch 없이 전 경로를 검증할 수 있다.
@@ -52,8 +55,20 @@ from sam3.garment_embedding import (  # noqa: E402
 )
 from sam3.overlay import build_annotated_images, build_attention_maps  # noqa: E402
 from sam3.prompts import select_prompt_set  # noqa: E402
-from sam3.scoring import build_notes, score_findings, summarize, summarize_by_image  # noqa: E402
-from sam3.segmenter import InspectionTarget, build_segmenter  # noqa: E402
+from sam3.scoring import (  # noqa: E402
+    build_notes,
+    score_findings,
+    scoring_policy,
+    summarize,
+    summarize_by_image,
+    with_penalties,
+)
+from sam3.segmenter import (  # noqa: E402
+    ImageFetchFailed,
+    InspectionTarget,
+    build_segmenter,
+    load_source_image,
+)
 
 # 어떤 세그멘터로 돌릴지. registry.SEGMENTER_BACKENDS 의 키.
 QUALITY_BACKEND = os.getenv("QUALITY_BACKEND", registry.ACTIVE_SEGMENTER)
@@ -116,18 +131,65 @@ class QualityCheckWorker(BaseWorker):
                 return None
         return None
 
+    def _pick_embedding_image(self, image_urls) -> tuple:
+        """임베딩 전용 모드의 입력 이미지와 출처(CH036 2-B).
+
+        사진을 순서대로 `crop_garment()`로 잘라 처음 잘린 크롭을 쓴다(`"crop"`). 어느 사진에서도
+        의류를 못 찾으면 읽은 첫 원본 사진을 쓴다(`"full_image"`, 미결정 6 — 없는 것보다 낫고,
+        추천 평가에서 따로 볼 수 있게 출처를 남긴다). 읽지 못한 사진은 건너뛰고, 한 장도 못
+        읽으면 `ImageFetchFailed`를 올린다(job 실패 → 게이트웨이 재시도).
+        """
+        first_image = None
+        for url in image_urls:
+            try:
+                image = load_source_image(url)
+            except ImageFetchFailed as exc:
+                print(f"[{self.worker_id}] 사진을 읽지 못해 건너뜀: {exc}")
+                continue
+            if first_image is None:
+                first_image = image
+            garment = self._segmenter.crop_garment(image)
+            if garment is not None:
+                return garment.image, "crop"
+        if first_image is None:
+            raise ImageFetchFailed("임베딩할 사진을 한 장도 읽지 못했습니다")
+        return first_image, "full_image"
+
+    def _run_embedding_only(self, payload: dict) -> dict:
+        """하자 탐지·설명·점수 없이 의류 임베딩만 만든다(CH036 2-B).
+
+        `payload["category"]`는 읽지 않는다 — 생략할 수 있는 모드다. 임베딩이 이 job의 유일한
+        산출물이라, 검수 경로(`_embed_first_garment`)와 달리 임베딩 실패를 삼키지 않고 올린다
+        (job 실패 → 게이트웨이가 재시도한다). 판단 근거 로그(CH008)는 하자 판정 기록이라 남기지
+        않는다.
+        """
+        self._ensure_loaded()
+        product_id = int(payload["product_id"])
+        image, source = self._pick_embedding_image(payload["image_urls"])
+        return {
+            "product_id": product_id,
+            "mode": "embedding_only",
+            "garment_embedding": embed_garment(image),
+            "garment_embedding_model_id": EMBEDDING_MODEL_ID,
+            "embedding_source": source,
+        }
+
     def run_inference(self, payload: dict) -> dict:
         """
         payload (= `app/quality/schemas.py`의 InspectionRequest):
         {
             "product_id": 1042,
             "image_urls": ["https://.../front.jpg", "..."],
+            "mode": "full",               # "embedding_only"면 category 생략 가능(CH036 2-B)
             "category": "TOP_KNIT",
             "base_color": "LIGHT",
             "include_attention_maps": false,
             "include_descriptions": false
         }
         """
+        if payload.get("mode", "full") == "embedding_only":
+            return self._run_embedding_only(payload)
+
         self._ensure_loaded()
         started = time.perf_counter()
 
@@ -165,6 +227,8 @@ class QualityCheckWorker(BaseWorker):
         if payload.get("include_descriptions"):
             self._ensure_vlm_loaded()
             findings = attach_descriptions(results, extracted.findings, self._describer)
+        # finding별 감점(CH036 2-C) — FE가 하자를 제외했을 때 점수를 다시 계산한다.
+        findings = with_penalties(findings)
 
         result = {
             "inspection_id": f"insp_{product_id}_{self.worker_id}",
@@ -186,6 +250,7 @@ class QualityCheckWorker(BaseWorker):
             "annotated_images": [m.to_dict() for m in annotated_images],
             "notes": notes,
             "latency_ms": round((time.perf_counter() - started) * 1000, 3),
+            "scoring": scoring_policy(),
         }
 
         # 유사 상품 추천용 임베딩(범위: 계산+저장까지만) — SAM3가 하자 탐지 전에 이미 만든
@@ -196,6 +261,8 @@ class QualityCheckWorker(BaseWorker):
             result["garment_embedding"] = garment_embedding
             result["garment_embedding_model_id"] = EMBEDDING_MODEL_ID
             result["garment_category"] = payload["category"]
+            # 검수 경로는 크롭이 있을 때만 임베딩한다(CH036 2-B, 임베딩 전용 모드와 같은 필드).
+            result["embedding_source"] = "crop"
 
         # 판단 근거 로컬 로그(CH008) — Redis job result는 1시간 뒤 사라지고 BE는 finding.key/
         # statement_required만 저장한다. best-effort라 실패해도 검수 응답은 그대로 나간다.

@@ -13,12 +13,17 @@ findings를 뽑았는지와 무관하다(백엔드 비종속) — "같은 하자
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 from . import registry
 from .contracts import ConditionGrade, DefectType, Finding, FindingStatus, ImageSummary
 from .prompts import SECTION_LABELS_KO
 
 MAX_SCORE = 100.0
+MIN_SCORE = 0.0
+# finding.penalty 자릿수(CH036 2-C). 둘째 자리로 자르면 FE가 남은 항목으로 다시 더한 합이
+# 등급 경계에서 0.1점 어긋날 수 있다.
+PENALTY_DECIMALS = 4
 
 # 요약문·Finding.label 에 쓰는 한국어 라벨.
 DEFECT_LABELS: dict[DefectType, str] = {
@@ -63,8 +68,30 @@ def score_findings(findings: Sequence[Finding]) -> tuple[float, ConditionGrade]:
     감점은 항목마다 **더해지기만** 하므로 하자가 늘면 점수는 반드시 내려간다(단조성).
     """
     penalty = sum(penalty_of(finding) for finding in findings)
-    score = round(max(0.0, MAX_SCORE - penalty), 1)
+    score = round(max(MIN_SCORE, MAX_SCORE - penalty), 1)
     return score, grade_for(score)
+
+
+def with_penalties(findings: Sequence[Finding]) -> list[Finding]:
+    """항목마다 `penalty`(`penalty_of`, 소수 넷째 자리)를 채운 사본(CH036 2-C).
+
+    FE가 판매자가 제외한 하자를 빼고 점수를 다시 낼 때 쓴다. 점수 계산 자체는 바꾸지 않는다.
+    """
+    return [replace(f, penalty=round(penalty_of(f), PENALTY_DECIMALS)) for f in findings]
+
+
+def scoring_policy() -> dict:
+    """결과 최상위 `scoring`(CH036 2-C). FE가 상수 없이 점수·등급을 다시 계산하게 한다.
+
+    등급 경계는 `registry.GRADE_THRESHOLDS`를 그대로 쓰고, 어떤 하한에도 못 미칠 때의 등급
+    (`grade_for`의 C)을 하한 점수로 덧붙인다.
+    """
+    thresholds = [
+        {"grade": grade.value, "min_score": min_score}
+        for min_score, grade in registry.GRADE_THRESHOLDS
+    ]
+    thresholds.append({"grade": ConditionGrade.c.value, "min_score": MIN_SCORE})
+    return {"base": MAX_SCORE, "floor": MIN_SCORE, "grade_thresholds": thresholds}
 
 
 def _finding_line(finding: Finding, display_no: int) -> str:

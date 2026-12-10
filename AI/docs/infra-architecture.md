@@ -66,6 +66,7 @@ job 큐와 결과 임시 캐시 용도로만 사용한다. 이미지 등 큰 바
 |---|---|
 | `queue:{feature}` | 기능별 job 대기열 (tryon, quality_check, chat_rag, recommend_offline) |
 | `result:{job_id}` | job 상태/결과 (TTL 3600초) |
+| `inflight:{feature}` | 워커에 넘긴 job의 본문과 임대 만료 시각(해시, 필드 = job_id). 결과 없이 임대가 지나면 회수한다(§6 워커 가용성) |
 | `dead_letter` | 최대 재시도 횟수를 초과한 job이 격리되는 큐 |
 
 ### 3.4 워커 (로컬 노트북)
@@ -163,8 +164,27 @@ UFW 조작 시 락아웃(SSH 접속 불가) 방지를 위해, 규칙 추가 후 
 `chat_rag`만 `expires_at`을 두어, 워커를 나중에 켜도 지난 방송의 질문을 처리하지 않게 했다. BE·FE가 "처리 중"과 "아무도 안 듣고 있음"을 구별할 수 있도록
 `GET /ai/workers/status`가 기능별 최근 폴링 시각과 대기 job 수를 노출한다.
 
-⚠️ **알려진 한계**: 워커가 job을 poll한 직후 죽으면 그 job은 큐에서 이미 빠진 뒤라 재시도
-대상이 되지 않고 `processing`인 채로 TTL까지 남는다. 가시성 타임아웃 도입은 별도 과제다.
+**처리 중 유실 job 회수(임대, CH036 2-A).** 워커가 job을 꺼낸 뒤 결과 없이 죽어도 job을 잃지
+않는다. 워커 코드는 바꾸지 않았고 하트비트도 없다 — 게이트웨이만 다음을 한다.
+
+- **접수 기록.** `/ai/workers/poll`이 job을 넘기며 `processing`을 쓸 때, 해시
+  `inflight:{feature}`에 `job_id → {"job": <Job>, "lease_until": 지금 + 임대 시간}`을 남긴다.
+  임대 시간은 `app/gateway/registry.py`의 `PROCESSING_LEASE_SECONDS`(`quality_check` 900초,
+  `product_classifier` 120초, `chat_rag` 60초, 나머지 600초)다.
+- **회수 시점.** ⑴ `/ai/workers/poll`이 `BLPOP` 하기 전에 그 기능의 임대가 지난 항목을 모두
+  회수한다. ⑵ `GET /ai/jobs/{id}`가 `processing`을 돌려주려는데 임대가 지났으면 그 자리에서
+  회수하고 바뀐 상태(보통 `queued`)를 돌려준다 — 워커가 전부 꺼져 있어도 BE가 오래된
+  `processing`을 보지 않는다.
+- **회수 규칙.** `HDEL`이 1을 돌려준 호출만 회수한다(중복 방지, 게이트웨이는 단일 프로세스).
+  job이 유효시간을 넘겼으면 `failed`(`expired`), `retry_count + 1`이 3을 넘으면 `dead_letter` +
+  `failed`(`lease_expired`), 그 외에는 `retry_count + 1`로 **큐 앞**에 다시 넣고 `queued`.
+- **결과 보고.** 성공은 언제 와도 받는다(회수된 뒤에 와도 결과 덮어쓰기·임베딩 upsert라 멱등).
+  큐에 다시 들어간 사본은 poll이 꺼낼 때 결과가 이미 `success`면 건너뛴다. 실패 보고는 임대 항목의
+  `retry_count`가 보고한 사본과 같을 때만 처리한다 — 다르면 회수 뒤 다른 워커가 처리 중이라
+  무시한다. 항목이 없으면 상태가 `processing`(배포 전에 꺼내 간 job)일 때만 처리한다.
+- **임대가 실제 처리 시간보다 짧으면** 워커가 기능당 1대일 때는 상태가 잠깐 `queued`로 보이고 큐에
+  남은 사본이 나중에 건너뛰어질 뿐이다. 2대 이상이면 같은 job을 한 번 더 처리하지만 결과 저장이
+  멱등이라 틀린 결과는 나오지 않는다.
 
 ## 7. 저장소 디렉토리 구조
 
